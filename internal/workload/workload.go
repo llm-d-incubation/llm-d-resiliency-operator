@@ -14,6 +14,7 @@ type Workload interface {
 	Reset(ctx context.Context, pods []PodRef) error
 	ResetAll(ctx context.Context, pods []PodRef) error
 	Release(ctx context.Context, pods []PodRef) error
+	SetActivePorts(ctx context.Context, pod PodRef, ports []int) error
 }
 
 var ErrUnsupported = errors.New("unsupported")

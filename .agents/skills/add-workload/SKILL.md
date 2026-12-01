@@ -28,6 +28,8 @@ Under `internal/workload/<name>/`:
 - `Reset`, `ResetAll`, `Release` touch only the Pods they name, by UID, and do nothing once those Pods are gone.
   A call the workload cannot do changes nothing and returns `ErrUnsupported`, for the whole list.
 - `Reset` never recreates the rest of the group; `Release` never adds a Pod.
+- `SetActivePorts` writes the controller's ports to the workload's routing annotation, only when they change,
+  and does nothing for a Pod whose UID no longer matches.
 - No memory: every answer comes from the cluster.
 - Report `Recreating` as soon as the workload will recreate the group, not only once it starts.
 

@@ -20,7 +20,7 @@ specific to an engine or a workload stays behind its plugin.
 | Controller | phases, deadlines, durability, whether it is still the same group, connecting Pods to members, resets, bringing capacity back, checks on every plan | engine states, what a member is inside the engine, Pod layout | [controller.md](controller.md) |
 | Journal | durable controller state, one writer at a time | what the bytes mean | [journal.md](journal.md) |
 | Telemetry | logs, metrics, Events, incident records, readiness. Best-effort, never read back. | how recovery decides anything | [telemetry.md](telemetry.md) |
-| Workload | reporting the group's Pods as they are now, resetting some Pods or all of them, releasing Pods | engine members, ports, engine processes, anything from before | [workload.md](workloads/index.md) |
+| Workload | reporting the group's Pods as they are now, resetting some Pods or all of them, releasing Pods, writing the controller's active ports to the routing annotation | engine members, what the ports mean, engine processes, anything from before | [workload.md](workloads/index.md) |
 | Engine driver | reporting which members run on each Pod and their state, sending reconfigs, inference probes | phases, deadlines, Kubernetes, anything from before | [engine.md](engines/index.md#interface) |
 | Engine policy | which members to remove or admit and when, how a reconfig is going | I/O, time, Kubernetes | [engine.md](engines/index.md#interface) |
 
@@ -30,7 +30,7 @@ Outside IRO, but the contracts depend on them:
 |---|---|
 | Kubernetes + the workload's controller | recreates the group after a reset, and decides how often and whether to keep doing so. Later: removes and adds Pods without recreating it. |
 | Engine runtime | exposes engine state and accepts recovery reconfigs |
-| Traffic router (EPP) | routes on the engine's native health. IRO never steers traffic. |
+| Traffic router (EPP) | routes on the engine's native health and on the active ports IRO writes. IRO does not call it. See [routing](routing.md). |
 | Leader election | one controller acts on a group at a time |
 
 ## Example group

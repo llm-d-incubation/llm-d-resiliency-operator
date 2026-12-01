@@ -163,6 +163,8 @@ func (wl *lwsToday) ResetAll(context.Context, []workload.PodRef) error {
 
 func (*lwsToday) Release(context.Context, []workload.PodRef) error { return workload.ErrUnsupported }
 
+func (*lwsToday) SetActivePorts(context.Context, workload.PodRef, []int) error { return nil }
+
 type flow struct {
 	t     *testing.T
 	fleet *fleet

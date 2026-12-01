@@ -22,6 +22,7 @@ fields and [`Pod`](workloads/index.md#objects) facts.
 | | `Save` | before every action, and after each change | a new version, or a conflict |
 | [Workload](workloads/index.md) | `Discover` | every poll | the group's Pods as they are now |
 | | `Reset`, `ResetAll`, `Release` | when Pods must go | nothing; the next `Discover` shows the result |
+| | `SetActivePorts` | after every poll that saved the record | nothing; the Pod's routing annotation changes |
 | [Engine driver](engines/index.md#driver) | `Observe` | every poll | each member, its Pod and its state |
 | | `Probe` | once, when a fault starts | whether the engine still answers |
 | | `Apply` | to send a reconfig | which members accepted it |
@@ -30,8 +31,9 @@ fields and [`Pod`](workloads/index.md#objects) facts.
 | | `Progress` | every poll, with a reconfig in flight | `NotStarted`, `Running`, `Succeeded` or `Failed` |
 | [Telemetry](telemetry.md) | `Recorder` | whenever something happens | nothing: best effort, never read back |
 
-It never talks to the traffic router. The router follows the engine's own health, so a member the engine
-reports out of service stops getting traffic without IRO.
+It never calls the traffic router. After every poll that saves the record, it tells the workload which ports
+the router may use: the ports of admitted members. The router filters those ports by the engine's native health,
+and a member that leaves the group loses its port. See [routing](routing.md).
 
 ## The life of a group
 
@@ -54,7 +56,7 @@ The controller is always in one of three states. There is no final state: it nev
 
 ## Every poll
 
-![One controller step: discover, decide, act, restore capacity](../figures/controller-step.svg)
+![One controller step: discover, decide, act, restore capacity, open ports](../figures/controller-step.svg)
 
 Each poll runs one step, in this order. Every later section covers one part of it.
 
@@ -66,6 +68,8 @@ Each poll runs one step, in this order. Every later section covers one part of i
 5. **Decide and act.** Ask the policy for a `Plan`, or for `Progress` while a reconfig runs. Send a reconfig,
    verify one that succeeded, or reset. See [deciding](#deciding) and [repairing a fault](#repairing-a-fault).
 6. **Restore capacity** if the group serves. See [getting back to full](#getting-back-to-full).
+7. **Open the admitted ports.** After the record is saved, tell the workload which ports the router may use.
+   See [routing](routing.md).
 
 The step stops early when it cannot see the group, and while the old group of a reset is still going.
 
@@ -161,8 +165,9 @@ by a new plan. Lost members do not count as read.
 | none | it [cannot see the group](#when-it-cannot-see-the-group) |
 
 An unknown member never becomes Terminal by timeout. IRO cannot tell a hung member from one only IRO cannot
-reach, and the router may still send it traffic: removing it would break C1. Only the engine (`Terminal`) or
-the workload (the Pod is gone, `Terminating` or restarted) proves a process is gone.
+reach, so its port stays active and the router's native-health check hides it while it is unhealthy; removing
+it would break C1. Only the engine (`Terminal`) or the workload (the Pod is gone, `Terminating` or restarted)
+proves a process is gone.
 
 ### When it cannot see the group
 
@@ -207,11 +212,11 @@ cannot exclude a member that still serves.
 
 | # | Rule | Why |
 |---|---|---|
-| C1 | `Remove` holds only members that are Terminal when the plan is checked: an unknown one fails. They stay Terminal until the reconfig succeeds; one that later reads unknown is not checked. | the router follows native health. A removed member that still serves gets traffic outside the group. |
+| C1 | `Remove` holds only members that are Terminal when the plan is checked: an unknown one fails. They stay Terminal until the reconfig succeeds; one that later reads unknown is not checked. | a removed member that still serves would keep its port and get traffic outside the group. |
 | C2 | `Add` holds only candidates that are Joinable, on Pods that are `Ready` and unchanged | a stale Pod must not join |
 | C3 | `Participants` and `Remove` are admitted members, `Add` holds candidates, the three are disjoint, and `Participants` is not empty | a reconfig must name a real, consistent membership change |
 | C4 | Excluded members stay Terminal. An unknown one is not checked: it cannot serve. | otherwise an excluded member could take traffic again |
-| C5 | Members that are not admitted are not Serving, except those the reconfig in flight adds | a joiner must not take traffic before it is in the group |
+| C5 | Members that are not admitted are not Serving, except those the reconfig in flight adds | a joiner must not take traffic before it is in the group; its port stays closed until admission |
 | C6 | A reconfig that changes no membership cannot repeat within `FlapWindow` | stops retry loops |
 | C7 | One reconfig at a time. Every member a reconfig names is in the observation it is planned on, lost members included. `Apply` refuses any other reconfig. | a stale reconfig cannot apply to a changed group |
 | C8 | `Reset` and `Release` name only Pods whose every member is excluded, after the reconfig that removed them finished | the engine must no longer depend on a Pod before it goes |
@@ -317,7 +322,7 @@ when to stop, is the workload's restart policy. When the workload stops recreati
 ## Dry run
 
 With `--ft-dry-run` the controller reads the group and decides as usual, but does nothing: no Pod reset, no
-`Probe`, `Apply` or `Verify`, and the record stays in memory instead of the journal. The record keeps the action
+`Probe`, `Apply`, `Verify` or active-port write, and the record stays in memory instead of the journal. The record keeps the action
 the controller skipped, in `WouldDo`, so the next poll does not start over.
 
 On every poll the controller compares what it would do now with what the state already says, and records (logs)

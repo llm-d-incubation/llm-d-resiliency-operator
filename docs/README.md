@@ -30,8 +30,9 @@ removes the dead member brings it back. A `ResetAll` is the only way back to `st
 | Component | What it does | Read |
 |---|---|---|
 | Controller | phases, deadlines, checks on every plan, resets, restoring capacity | [controller.md](components/controller.md) |
-| Workload | reports the group's Pods, resets or releases them | [workload](components/workloads/index.md) |
+| Workload | reports the group's Pods, resets or releases them, writes the active ports | [workload](components/workloads/index.md) |
 | Engine | reports members and their state, plans and sends reconfigs | [engine](components/engines/index.md) |
+| Routing | keeps removed ranks out of traffic; the EPP reads native health and active ports | [routing.md](components/routing.md) |
 | Journal | durable controller state, one writer at a time | [journal.md](components/journal.md) |
 | Telemetry | logs, metrics, Events, incident records | [telemetry.md](components/telemetry.md) |
 
