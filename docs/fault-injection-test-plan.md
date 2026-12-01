@@ -81,16 +81,24 @@ Flag/deadline names below are the defaults from the controller docs:
   one that actually died (see #6 for the misattribution case).
 
 **2. [Several members die at once](https://llm-d-incubation.github.io/llm-d-resiliency-operator/docs/failures/several-members-die)**
-- *Prerequisites*: same as #1, ≥2 members.
+- *Prerequisites*: same as #1, ≥2 members. The GPU config must leave room
+  for every logical expert after both deaths: with E logical experts, R
+  redundant and N ranks, `(N-2)(E+R)/N >= E`. The several-members harness
+  uses E=64, R=96, N=4: `(4-2)*(64+96)/4 = 80 >= 64`. The member-dies
+  config's R=32 leaves `(4-2)*(64+32)/4 = 48 < 64`; that run belongs to
+  scenario 9.
 - *Injection (kind)*: flip two `Member`s to `Terminal` in the same
   `Observe` call.
-- *Injection (GPU)*: kill two worker ranks together.
+- *Injection (GPU)*: kill two worker ranks together with the R=96 config.
+  The default pair `1 2` leaves the store host dp0 running; `0 3` also
+  exercises the store move.
 - *Pass criteria*: a single `Change` reconfig removes both — not two
   sequential reconfigs (C7's "one reconfig at a time" means the second
   death must be folded into the same plan, not queued). With several Pods,
   one `Reset`/`ResetAll` call names every failed Pod at once; in the
   deployed one-Pod layout, no reset is sent and both dead members stay
-  `Excluded` while the survivors serve.
+  `Excluded` while the survivors serve. A config that cannot place every
+  logical expert resets the group instead; that is scenario 9.
 - *Production signal(s)*: a correlated fault that kills multiple ranks in
   one event (e.g. a shared-node hardware fault, or a collective abort that
   takes down more than one rank).
@@ -197,8 +205,10 @@ Flag/deadline names below are the defaults from the controller docs:
 - *Injection (GPU)*: kill a second rank mid-reconfig such that the apply
   path reports the whole attempt broken, not just the joiners; or kill
   more ranks than the expert redundancy covers, so the scale-down the
-  policy proposed fails during apply. The policy does not check expert
-  redundancy; it proposes the removal and the engine refuses it.
+  policy proposed fails during apply. For example, the member-dies R=32
+  config leaves 48 slots for 64 experts after two deaths. The policy does
+  not check expert redundancy; it proposes the removal and the engine
+  refuses it.
 - *Pass criteria*: whole group resets; no partially-applied membership
   persists afterward.
 - *Production signal(s)*: rendezvous timeout, when the engine itself
