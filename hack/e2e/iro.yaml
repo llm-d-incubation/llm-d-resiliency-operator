@@ -79,6 +79,7 @@ spec:
         args:
         # --enable-engine-ft requires --leader-elect.
         - --leader-elect
+        - --leader-election-id=iro-${LWS_NAME}
         - --enable-engine-ft
         - --engine=vllm
         - --workload=lws

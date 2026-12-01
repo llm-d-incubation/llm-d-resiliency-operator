@@ -62,6 +62,9 @@ Keep the allowlist as written. The container command in `lws.yaml` contains shel
 
 The order does not matter: IRO starts and waits for the LeaderWorkerSet to appear.
 
+Each IRO Deployment passes `--leader-election-id=iro-${LWS_NAME}`, so operators that watch different
+LeaderWorkerSets in one namespace hold different leases.
+
 ## Prerequisites
 
 - The namespace exists, holding the image pull secret and the model cache claim named by `IMAGE_PULL_SECRET`
