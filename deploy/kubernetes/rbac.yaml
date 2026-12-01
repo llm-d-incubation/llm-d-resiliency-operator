@@ -5,9 +5,10 @@ metadata:
   namespace: default
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
+kind: Role
 metadata:
   name: llm-d-resiliency-operator-role
+  namespace: default
 rules:
 - apiGroups: ["leaderworkerset.x-k8s.io"]
   resources: ["leaderworkersets"]
@@ -26,14 +27,15 @@ rules:
   verbs: ["create", "patch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
+kind: RoleBinding
 metadata:
   name: llm-d-resiliency-operator-rolebinding
+  namespace: default
 subjects:
 - kind: ServiceAccount
   name: llm-d-resiliency-operator
   namespace: default
 roleRef:
-  kind: ClusterRole
+  kind: Role
   name: llm-d-resiliency-operator-role
   apiGroup: rbac.authorization.k8s.io
