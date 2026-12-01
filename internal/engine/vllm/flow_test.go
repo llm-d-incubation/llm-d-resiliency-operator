@@ -183,7 +183,17 @@ func newFlow(t *testing.T) *flow {
 
 func newFlowWith(t *testing.T, applyTimeout time.Duration) *flow {
 	t.Helper()
-	test := newFleet(t, 4, 1)
+	return newFlowLayoutWith(t, 4, 1, applyTimeout)
+}
+
+func newFlowLayout(t *testing.T, pods, perPod int) *flow {
+	t.Helper()
+	return newFlowLayoutWith(t, pods, perPod, time.Second)
+}
+
+func newFlowLayoutWith(t *testing.T, pods, perPod int, applyTimeout time.Duration) *flow {
+	t.Helper()
+	test := newFleet(t, pods, perPod)
 	run := &flow{t: t, fleet: test, sim: newCluster(test), wl: &lwsToday{pods: test.pods}, store: &memoryJournal{}}
 	config := enginefault.Defaults()
 	config.PollInterval, config.DiagnosisTimeout, config.ApplyTimeout = time.Millisecond, time.Second, applyTimeout
@@ -286,6 +296,49 @@ func TestFlowMemberDiesMatchesCatalog(t *testing.T) {
 	}
 	if run.wl.resetAll != 0 {
 		t.Fatalf("a single dead rank must not reset the whole group, resets %d", run.wl.resetAll)
+	}
+}
+
+// TestFlowMemberDiesInOnePod covers the deployed layout: four ranks share one Pod. The dead rank
+// stays excluded, the survivors stay admitted, and neither the Pod nor the group is reset.
+func TestFlowMemberDiesInOnePod(t *testing.T) {
+	t.Parallel()
+	run := newFlowLayout(t, 1, 4)
+	run.fault(3)
+	record := run.until("shrunk with the dead rank excluded", func(record enginefault.Record) bool {
+		return served(&record) && record.Members[engine.MemberID("dp3@id0")] == enginefault.Excluded
+	})
+
+	if len(run.sim.applies) != 3 {
+		t.Fatalf("one reconfig should reach each survivor once, applies %v", run.sim.applies)
+	}
+	id, _, _ := strings.Cut(run.sim.applies[0], ":")
+	for _, apply := range run.sim.applies {
+		if !strings.HasPrefix(apply, id+":scale_down:") {
+			t.Fatalf("applies %v are not all the same reconfig", run.sim.applies)
+		}
+	}
+	for _, survivor := range []string{"dp0@id0", "dp1@id0", "dp2@id0"} {
+		if record.Members[engine.MemberID(survivor)] != enginefault.Admitted {
+			t.Fatalf("%s should stay admitted, members %v", survivor, record.Members)
+		}
+	}
+	if record.Members[engine.MemberID("dp3@id0")] != enginefault.Excluded {
+		t.Fatalf("dp3 should stay excluded, members %v", record.Members)
+	}
+	for _, rank := range []int{0, 1, 2} {
+		if run.fleet.ranks[rank].prompts != 1 {
+			t.Fatalf("survivor dp%d should be verified exactly once, prompts %d", rank, run.fleet.ranks[rank].prompts)
+		}
+	}
+	if run.fleet.ranks[3].prompts != 0 {
+		t.Fatalf("removed dp3 should never be verified, prompts %d", run.fleet.ranks[3].prompts)
+	}
+	if run.wl.resetCall != 0 {
+		t.Fatalf("the Pod still holds admitted members: no Pod reset, reset calls %d", run.wl.resetCall)
+	}
+	if run.wl.resetAll != 0 {
+		t.Fatalf("a single dead rank must not reset the group, resets %d", run.wl.resetAll)
 	}
 }
 
