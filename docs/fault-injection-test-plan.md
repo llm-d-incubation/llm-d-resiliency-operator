@@ -61,7 +61,8 @@ Flag/deadline names below are the defaults from the controller docs:
 - *Prerequisites*: group `serving`, N admitted members; run once with
   `Capabilities.Grow=true` and once with `Grow=false` — the two endings
   ("full again without a restart" vs. "serving with fewer members") are
-  different pass criteria, not one test.
+  different pass criteria, not one test. The deployed layout is one Pod
+  with four ranks; cover it as its own run.
 - *Injection (kind)*: fake driver's `Observe` reports one `Member` as
   `Terminal: true, Serving: false`; all others unchanged.
 - *Injection (GPU)*: `SIGKILL` one worker rank's engine process.
@@ -70,8 +71,11 @@ Flag/deadline names below are the defaults from the controller docs:
   in the observation (C7); once `Progress=Succeeded`, the member is
   recorded excluded and survivors are `Verify`d before the group is called
   `Healthy` again (never `Healthy` while an admitted member is `Unknown`);
-  the Pod holding only excluded members gets exactly one `Reset` call, and
-  only after the removal reconfig finished (C8).
+  a Pod holding only excluded members gets exactly one `Reset` call, after
+  the removal reconfig finished (C8). In the deployed layout, four ranks
+  share one Pod, so the Pod still holds admitted members and no `Reset` or
+  `ResetAll` follows: the dead member stays `Excluded` and the survivors
+  serve.
 - *Production signal(s)*: EngineCore/worker process kill; CUDA execution
   error, first occurrence; Gloo peer loss, when the killed rank is also the
   one that actually died (see #6 for the misattribution case).
@@ -83,8 +87,10 @@ Flag/deadline names below are the defaults from the controller docs:
 - *Injection (GPU)*: kill two worker ranks together.
 - *Pass criteria*: a single `Change` reconfig removes both — not two
   sequential reconfigs (C7's "one reconfig at a time" means the second
-  death must be folded into the same plan, not queued); one `Reset`/
-  `ResetAll` call names every failed Pod at once.
+  death must be folded into the same plan, not queued). With several Pods,
+  one `Reset`/`ResetAll` call names every failed Pod at once; in the
+  deployed one-Pod layout, no reset is sent and both dead members stay
+  `Excluded` while the survivors serve.
 - *Production signal(s)*: a correlated fault that kills multiple ranks in
   one event (e.g. a shared-node hardware fault, or a collective abort that
   takes down more than one rank).
