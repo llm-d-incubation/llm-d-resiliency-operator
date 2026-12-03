@@ -54,7 +54,8 @@ runs on.
 A Pod gives all of its members, or none when the driver cannot list them, so at the end of `starting` the
 controller admits exactly the members it saw.
 
-A member's ID is `Name@PodIdentity`, such as `m3@identity-d1`. The Pod's identity changes when the Pod is replaced or its
+A member's ID is `Name@PodIdentity`, such as `m3@identity-d1`. The Pod's identity changes when the Pod is replaced
+or its
 engine restarts, so an ID names exactly one process in one Pod's life, and a replaced member gets a new ID.
 
 `Serving` is not "healthy". `Serving` is what the router sees. "Healthy" is the policy's `Healthy` plan, which
@@ -102,6 +103,13 @@ Engine: <driver-private: API addresses, raw engine status>
 internally, keyed by Pod identity, but a new leader must need no warm-up. If `pod-3` is deleted, `Observe`
 returns `m0`-`m2` and the controller adds `{Pod: pod-3/d1, PodIdentity: identity-d1, Name: m3, Terminal: true,
 Detail: "pod lost"}`.
+
+A driver that must verify a Pod's complete member inventory supplies `PodLayouts` for every live Pod,
+keyed by UID. A successful report identifies the engine container incarnation and the configuration checked.
+During a temporary read failure (`ErrLayoutUnavailable`), the controller can reuse a matching key from its
+journal. A contradictory report revokes the key. Initial admission, individual Pod deletion and membership
+changes require verified inventories for the Pods involved. The driver continues to report native health.
+Group recovery deadlines and group resets still apply when a serving group faults.
 
 ## Noticing a fault
 
@@ -189,7 +197,8 @@ Apply(ctx, obs, Reconfig{
 // pod-3 deleted: obs holds m3@identity-d1 as the controller added it, Apply sends to m0-m2 and all accept
 ```
 
-An error means the reconfig did not start everywhere, and the controller resets the group.
+A resumable driver can return `ErrDispatchPending` when delivery is uncertain. IRO keeps the request in flight.
+Other apply errors reset the group.
 
 | Rule | Why |
 |---|---|
@@ -203,6 +212,7 @@ An error means the reconfig did not start everywhere, and the controller resets 
 
 | State | Means | The controller |
 |---|---|---|
+| `DispatchPending` | the driver can safely finish delivery from this observation | apply the same request ID to the remaining members within its deadline |
 | `NotStarted` | the engine can prove no member got it | resends it, if no acceptance was saved |
 | `Running` | not done yet | waits, under the apply deadline |
 | `Succeeded` | every participant finished it | checks the result with `Verify` |
@@ -225,8 +235,9 @@ An error means the reconfig did not start everywhere, and the controller resets 
 
 ## Checking the result
 
-`Verify` sends one real, bounded inference request through each named member. The controller calls it only
-after a reconfig succeeds, for the members that took part or joined.
+`Verify` sends one real, bounded inference request through each named member. After a reconfig the controller checks
+the participants and joiners. An incident tracking a capacity target
+verifies the entire admitted membership, including when a fault clears before a reconfig.
 
 | | |
 |---|---|
@@ -242,8 +253,8 @@ Verify(ctx, obs, []MemberID{"m0@identity-a1", "m1@identity-b1", "m2@identity-c1"
 
 ## Growing back
 
-`Capabilities` says what the engine can do at all. Today it has one field: `Grow`, whether the engine can admit
-new members into a running group.
+`Capabilities` says what the engine can do at all. `Grow` enables admission into a running group.
+A positive `RestoreSize` gives the controller the configured target membership for one recovery incident.
 
 An engine that cannot grow returns `{Grow: false}`. The controller then never resets a single Pod, since the
 engine could not take its members back. With the default `--ft-capacity-restore`, the group keeps serving with
@@ -281,6 +292,7 @@ type Policy interface {
 ```go
 type Capabilities struct {
     Grow bool // can admit new members into a running group
+    RestoreSize int // target for verified restoration, zero disables tracking
 }
 
 type Member struct {
@@ -298,8 +310,14 @@ type MemberID string // Name@PodIdentity
 
 func (member *Member) ID() MemberID { return MemberID(member.Name + "@" + member.PodIdentity) }
 
+type PodLayout struct {
+    Key string
+    Err error
+}
+
 // Observation is what the driver saw in one Observe call, plus the lost members the controller adds.
 type Observation struct {
+    PodLayouts map[string]PodLayout
     Members []Member
     Engine  any // driver-private, for the same engine's driver and policy
 }
@@ -329,7 +347,7 @@ type Plan struct {
 type PlanKind string
 
 type Progress struct {
-    State  ProgressState // NotStarted | Running | Succeeded | Failed
+    State  ProgressState // NotStarted | DispatchPending | Running | Succeeded | Failed
     Scope  FailureScope  // set when State is Failed: Joiners | Group
     Reason string
 }

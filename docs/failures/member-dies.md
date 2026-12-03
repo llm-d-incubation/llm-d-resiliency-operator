@@ -27,7 +27,8 @@ cannot, the group keeps serving with fewer members until the next group, or IRO 
    verify the survivors.
 2. **Reset the failed Pod when the engine can grow.** Under `reset-pod`, each member names its Pod, so the
    controller knows `pod-3` holds only excluded members. It calls `Reset` when the engine supports growth.
-   The rest of the group keeps serving. There is no deadline; scheduling and model loading take as long as they take.
+   The rest of the group keeps serving. Waiting for scheduling is unbounded by default. A dispatched capacity
+   addition has a growth deadline, including model loading.
 3. **Admit the new member.** The new Pod's members show up as candidates. The policy plans `Add` when the
    engine can admit them, the reconfig runs like any other, and the reconfig's members are verified.
 
@@ -36,7 +37,8 @@ group serves again.
 
 Capacity never comes from new Pods elsewhere: it comes back by resetting, with one try. If resetting the
 Pod fails in any way (the workload answers `ErrUnsupported`, the engine cannot admit members, or the new Pod
-fails to join), the group keeps serving with fewer members until the next group. With
+cannot become joinable), the group can keep serving with fewer members. A failed distributed commit can require a
+group reset. With
 `--ft-capacity-restore=reset-all`, IRO resets the whole group instead to restore full capacity. With
 `release`, it frees the failed Pod's GPUs and serves below full.
 
