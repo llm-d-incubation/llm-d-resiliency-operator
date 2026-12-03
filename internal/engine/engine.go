@@ -6,6 +6,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
@@ -17,7 +18,8 @@ type Engine interface {
 }
 
 type Capabilities struct {
-	Grow bool
+	Grow        bool
+	RestoreSize int
 }
 
 type Driver interface {
@@ -48,9 +50,19 @@ type Member struct {
 
 func (member *Member) ID() MemberID { return MemberID(member.Name + "@" + member.PodIdentity) }
 
+// PodLayout identifies the Pod incarnation and configuration the driver expects to verify.
+type PodLayout struct {
+	Key string
+	Err error
+}
+
+// ErrLayoutUnavailable permits reuse of a matching layout verified in an earlier observation.
+var ErrLayoutUnavailable = errors.New("pod layout unavailable")
+
 type Observation struct {
-	Members []Member
-	Engine  any
+	PodLayouts map[string]PodLayout // Optional inventory checks keyed by Pod UID.
+	Members    []Member
+	Engine     any
 }
 
 type Reconfig struct {
@@ -92,11 +104,15 @@ type Progress struct {
 type ProgressState string
 
 const (
-	NotStarted ProgressState = "NotStarted"
-	Running    ProgressState = "Running"
-	Succeeded  ProgressState = "Succeeded"
-	Failed     ProgressState = "Failed"
+	NotStarted      ProgressState = "NotStarted"
+	Running         ProgressState = "Running"
+	DispatchPending ProgressState = "DispatchPending"
+	Succeeded       ProgressState = "Succeeded"
+	Failed          ProgressState = "Failed"
 )
+
+// ErrDispatchPending leaves a resumable request in flight after an uncertain delivery.
+var ErrDispatchPending = errors.New("dispatch pending")
 
 type FailureScope string
 

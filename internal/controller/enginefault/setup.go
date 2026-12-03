@@ -42,7 +42,7 @@ func Defaults() Config {
 	return Config{
 		PollInterval: time.Second, DiagnosisTimeout: 75 * time.Second, ApplyTimeout: 90 * time.Second,
 		VerifyTimeout: 2 * time.Minute, UnseenTimeout: 10 * time.Minute, FlapWindow: 2 * time.Minute,
-		CapacityRestore: RestoreResetPod,
+		CapacityRestore: RestoreResetPod, GrowthTimeout: 10 * time.Minute,
 	}
 }
 
@@ -61,6 +61,10 @@ func (options *Options) BindFlags(flags *flag.FlagSet) {
 		"how long a failed check after a reconfig is retried (0 resets on the first failure)")
 	flags.DurationVar(&config.UnseenTimeout, "ft-unseen-timeout", config.UnseenTimeout,
 		"how long no admitted member may be readable before the group is reset (0 waits forever)")
+	flags.DurationVar(&config.GrowthTimeout, "ft-growth-timeout", config.GrowthTimeout,
+		"deadline for in-place growth, including loading replacement members")
+	flags.DurationVar(&config.CapacityWaitTimeout, "ft-capacity-wait-timeout", 0,
+		"time to wait for replacement capacity after verified service before closing shrunk (0 waits indefinitely)")
 	flags.StringVar((*string)(&config.CapacityRestore), "ft-capacity-restore", string(config.CapacityRestore),
 		"how capacity comes back after a shrink: reset-pod, reset-all or release")
 	for _, name := range slices.Sorted(maps.Keys(options.Engines)) {
@@ -99,8 +103,9 @@ func (options *Options) Setup(mgr ctrl.Manager, recorder Recorder) error {
 
 func (config *Config) validate() error {
 	if config.PollInterval <= 0 || config.DiagnosisTimeout <= 0 || config.ApplyTimeout <= 0 ||
-		config.FlapWindow <= 0 || config.VerifyTimeout < 0 || config.UnseenTimeout < 0 {
-		return errors.New("engine FT timeouts must be positive (--ft-verify-timeout and --ft-unseen-timeout may be 0)")
+		config.FlapWindow <= 0 || config.VerifyTimeout < 0 || config.UnseenTimeout < 0 ||
+		config.GrowthTimeout <= 0 || config.CapacityWaitTimeout < 0 {
+		return errors.New("engine FT timeouts must be positive (verify, unseen and capacity wait timeouts may be zero)")
 	}
 	if !slices.Contains([]CapacityRestore{RestoreResetPod, RestoreResetAll, RestoreRelease}, config.CapacityRestore) {
 		return fmt.Errorf("unknown --ft-capacity-restore %q", config.CapacityRestore)

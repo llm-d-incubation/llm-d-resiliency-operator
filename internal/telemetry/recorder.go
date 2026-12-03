@@ -75,7 +75,7 @@ func (rec *Recorder) SaveFailed(err error) {
 
 func (rec *Recorder) IncidentClosed(incident *enginefault.Incident) {
 	rec.log.Info("incident closed", "incident", incident.ID, "outcome", incident.Outcome,
-		"total", incident.Durations.Total)
+		"total", incident.Durations.Total, "servingRestored", incident.ServingRestored, "capacityRestored", incident.CapacityRestored)
 }
 
 func (rec *Recorder) WouldDo(from, to, reason string) {
