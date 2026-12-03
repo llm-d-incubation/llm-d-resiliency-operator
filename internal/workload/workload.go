@@ -33,6 +33,10 @@ type Pod struct {
 	Identity string
 	Node     string
 	State    PodState
+	// ActivePorts is the routing annotation's port list as Discover read it. ActivePortsSet is false
+	// when the annotation was absent or could not be parsed.
+	ActivePorts    []int
+	ActivePortsSet bool
 }
 
 type PodState string

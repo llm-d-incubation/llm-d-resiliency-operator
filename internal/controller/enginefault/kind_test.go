@@ -38,11 +38,12 @@ func (recorder *kindRecorder) ResetAllRequested(reason ResetReason, _ []workload
 }
 
 type kindWorkload struct {
-	pods      []workload.Pod
-	resets    int
-	resetAlls int
-	resetPods []workload.PodRef
-	ports     map[string][]int
+	pods        []workload.Pod
+	resets      int
+	resetAlls   int
+	resetPods   []workload.PodRef
+	ports       map[string][]int
+	activeCalls int
 }
 
 func kindPods() []workload.Pod {
@@ -77,6 +78,13 @@ func (wl *kindWorkload) SetActivePorts(_ context.Context, pod workload.PodRef, p
 		wl.ports = map[string][]int{}
 	}
 	wl.ports[pod.UID] = slices.Clone(ports)
+	wl.activeCalls++
+	for index := range wl.pods {
+		if wl.pods[index].UID == pod.UID {
+			wl.pods[index].ActivePorts = slices.Clone(ports)
+			wl.pods[index].ActivePortsSet = true
+		}
+	}
 	return nil
 }
 
@@ -96,7 +104,8 @@ func (eng *kindEngine) Capabilities() engine.Capabilities { return engine.Capabi
 
 func (eng *kindEngine) Observe(_ context.Context, pods []workload.Pod) engine.Observation {
 	obs := engine.Observation{Members: make([]engine.Member, 0, len(pods))}
-	for index, pod := range pods {
+	for index := range pods {
+		pod := &pods[index]
 		member := engine.Member{
 			Pod: workload.PodRef{Name: pod.Name, UID: pod.UID}, PodIdentity: pod.Identity,
 			Name: fmt.Sprintf("m%d", index), Port: 8000 + index, Serving: true,
@@ -293,6 +302,13 @@ func TestActivePortsDropExcludedMembers(t *testing.T) {
 	}
 	if len(harness.wl.ports["u1"]) != 0 {
 		t.Fatalf("excluded member's pod still has ports %v", harness.wl.ports["u1"])
+	}
+
+	calls := harness.wl.activeCalls
+	harness.clock.advance(harness.config.PollInterval)
+	harness.step()
+	if harness.wl.activeCalls != calls {
+		t.Fatalf("steady poll made %d active-port calls, want none", harness.wl.activeCalls-calls)
 	}
 }
 

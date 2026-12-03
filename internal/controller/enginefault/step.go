@@ -168,7 +168,8 @@ func (fsm *controller) syncActivePorts(ctx context.Context, next *Record) error 
 	}
 	ports := activePorts(fsm.obs, next.Members)
 	var errs []error
-	for _, pod := range fsm.group.Pods {
+	for index := range fsm.group.Pods {
+		pod := &fsm.group.Pods[index]
 		if pod.State == workload.PodTerminating {
 			continue
 		}
@@ -176,7 +177,11 @@ func (fsm *controller) syncActivePorts(ctx context.Context, next *Record) error 
 		if !ok || saved.Removing {
 			continue
 		}
-		errs = append(errs, fsm.wl.SetActivePorts(ctx, workload.PodRef{Name: pod.Name, UID: pod.UID}, ports[pod.UID]))
+		desired := ports[pod.UID]
+		if pod.ActivePortsSet && slices.Equal(desired, pod.ActivePorts) {
+			continue
+		}
+		errs = append(errs, fsm.wl.SetActivePorts(ctx, workload.PodRef{Name: pod.Name, UID: pod.UID}, desired))
 	}
 	return errors.Join(errs...)
 }

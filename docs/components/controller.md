@@ -22,7 +22,7 @@ fields and [`Pod`](workloads/index.md#objects) facts.
 | | `Save` | before every action, and after each change | a new version, or a conflict |
 | [Workload](workloads/index.md) | `Discover` | every poll | the group's Pods as they are now |
 | | `Reset`, `ResetAll`, `Release` | when Pods must go | nothing; the next `Discover` shows the result |
-| | `SetActivePorts` | after every poll that saved the record | nothing; the Pod's routing annotation changes |
+| | `SetActivePorts` | after a poll that saved the record, when a Pod's reported ports differ | nothing; the Pod's routing annotation changes |
 | [Engine driver](engines/index.md#driver) | `Observe` | every poll | each member, its Pod and its state |
 | | `Probe` | once, when a fault starts | whether the engine still answers |
 | | `Apply` | to send a reconfig | which members accepted it |
@@ -68,8 +68,8 @@ Each poll runs one step, in this order. Every later section covers one part of i
 5. **Decide and act.** Ask the policy for a `Plan`, or for `Progress` while a reconfig runs. Send a reconfig,
    verify one that succeeded, or reset. See [deciding](#deciding) and [repairing a fault](#repairing-a-fault).
 6. **Restore capacity** if the group serves. See [getting back to full](#getting-back-to-full).
-7. **Open the admitted ports.** After the record is saved, tell the workload which ports the router may use.
-   See [routing](routing.md).
+7. **Open the admitted ports.** After the record is saved, tell the workload which ports the router may use,
+   for each Pod whose reported ports differ. See [routing](routing.md).
 
 The step stops early when it cannot see the group, and while the old group of a reset is still going.
 

@@ -24,7 +24,7 @@ controller gives it, without interpreting them. Each workload type brings its ow
 | | `Reset` | when Pods hold only removed members | nothing; the next `Discover` shows the new Pods |
 | | `ResetAll` | when the whole group must be recreated | nothing; the next `Discover` shows the new group |
 | | `Release` | when failed Pods are given back | nothing; the next `Discover` shows them gone |
-| | `SetActivePorts` | after every poll that saved the record | nothing; the Pod's routing annotation shows the admitted ports |
+| | `SetActivePorts` | after a poll that saved the record, when a Pod's reported ports differ | nothing; the Pod's routing annotation shows the admitted ports |
 | Workload → Kubernetes | its own Kubernetes objects | inside the calls above | |
 
 It never talks to the engine. How often a group may be recreated, and when to stop, is the workload's own
@@ -39,6 +39,7 @@ restart policy: IRO has no reset budget of its own.
 | `Identity` | the UID plus the engine containers' IDs and restart counts |
 | `Node` | where it runs, empty until scheduled |
 | `State` | `Starting`, `Ready` (every container runs and it has an IP) or `Terminating` |
+| `ActivePorts`, `ActivePortsSet` | the Pod's routing annotation as `Discover` read it: the ports, and whether the annotation was present and valid |
 
 Once its engine containers run, a Pod's `Identity` changes only when the Pod is replaced or an engine container
 restarts. A restarted engine is never mistaken for the old one, and a sidecar restart does not look like lost
@@ -161,7 +162,8 @@ Release(ctx, []PodRef{{"pod-3", "d1"}})
 ## Opening ports to the router
 
 `SetActivePorts` tells the router which serving ports on one Pod may take traffic. The controller calls it after
-each poll that saved the record, with the ports of the Pod's admitted members. An empty list closes the Pod.
+a poll that saved the record, when the Pod's admitted ports differ from the annotation `Discover` reported. An
+empty list closes the Pod.
 
 | | |
 |---|---|
@@ -176,9 +178,9 @@ SetActivePorts(ctx, PodRef{"pod-3", "d2"}, []int{8002})
 // a late call for UID d1: the Pod was replaced, so nothing changes. Returns nil.
 ```
 
-The controller repeats the call every poll. The workload writes only when the value changes, and it ignores a
-Pod whose UID no longer matches. A Pod starts with no active ports, so the router cannot send it traffic before
-its members are admitted.
+The controller skips a Pod whose reported annotation already matches. The workload also writes only when the
+value changes, and it ignores a Pod whose UID no longer matches. A Pod starts with no active ports, so the
+router cannot send it traffic before its members are admitted.
 
 ## Later: disaggregated sets
 
@@ -211,13 +213,15 @@ type Group struct {
 }
 
 type Pod struct {
-    Name     string
-    UID      string
-    IP       string
-    Index    int
-    Identity string
-    Node     string
-    State    PodState
+    Name           string
+    UID            string
+    IP             string
+    Index          int
+    Identity       string
+    Node           string
+    State          PodState
+    ActivePorts    []int
+    ActivePortsSet bool
 }
 
 type PodState string
