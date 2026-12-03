@@ -13,12 +13,14 @@ contracts. Code: `internal/workload/lws` and `internal/journal/configmap`.
 | `Pod.Identity` | a hash of the Pod UID and, per engine container, its ID and restart count. Engine containers are `--lws-engine-containers`, by default every container in `spec.containers`. Init containers, native sidecars included, count only when named. Changing the flag changes every identity, which IRO reads as a new group. |
 | `Pod.Node` | `spec.nodeName` |
 | `Pod.State` | `Terminating` when the Pod is being deleted. `Ready` when every container runs and the Pod has an IP. Otherwise `Starting`. |
+| `Pod.ActivePorts`, `Pod.ActivePortsSet` | the parsed `llm-d.ai/active-ports` value. An empty value is an empty list with `ActivePortsSet` true; an absent or invalid value leaves `ActivePortsSet` false. |
 | `Recreating` | the leader Pod is missing or terminating, carries `leaderworkerset.sigs.k8s.io/group-recreate-pending`, or is newer than a worker (LWS replaced it while old workers remain). Under `RecreateGroupOnPodRestart`, also any Pod terminating or with a restarted or exited container. |
 | `RecreateStopped` | the leader Pod carries `leaderworkerset.sigs.k8s.io/group-restart-budget-exhausted` |
 | `Discover` fails | the LWS cannot be read, its spec is not supported, or a Pod's name does not match its worker index |
 | `Reset` | under `RecreateGroupOnPodRestart`: `ErrUnsupported`, because deleting any Pod recreates the whole group. Under `None`: delete each named worker with a UID precondition, and LWS recreates each one alone. A list that names the leader: `ErrUnsupported` before anything is deleted, because deleting it takes its workers with it. |
 | `ResetAll` | delete the leader with a UID precondition and foreground propagation, so the old leader stays `Terminating` until its workers are gone. `NotFound` or `Conflict` count as done. |
 | `Release` | `ErrUnsupported`: LWS cannot remove a chosen Pod from a running group |
+| `SetActivePorts` | read the Pod, check its UID, and patch `llm-d.ai/active-ports` with the sorted, comma-separated ports. An absent or replaced Pod, an unchanged value, or a Kubernetes conflict counts as done. |
 | Flags | `--lws-namespace` (default `default`), `--lws-name`, `--lws-engine-containers` (each Pod must have at least one of them, or `Discover` fails; leader and workers may name theirs differently) |
 
 ## Journal
@@ -32,9 +34,18 @@ contracts. Code: `internal/workload/lws` and `internal/journal/configmap`.
 | Deleted | `ErrConflict`. The empty version creates the ConfigMap, and `AlreadyExists` is `ErrConflict`. |
 | Lifetime | owner reference to the LWS |
 
+## Active ports
+
+`llm-d.ai/active-ports` tells the [EPP](../routing.md) which serving ports on the Pod may take traffic. `Discover`
+reports the parsed value, and the controller calls `SetActivePorts` only for a Pod whose value differs. LWS
+writes the value the controller computes; it does not derive ports. The value is a sorted, comma-separated port
+list, and an empty string closes the Pod. The Pod template sets the empty value, so a replacement Pod has no
+endpoints until IRO admits its members. The patch uses the Pod's `resourceVersion`, so it never overwrites a
+concurrent change, and a Pod whose UID no longer matches the call is left alone.
+
 ## RBAC
 
-`leaderworkersets` get; `pods` list and delete; `configmaps` get, create and update; `leases` for
+`leaderworkersets` get; `pods` get, list, patch and delete; `configmaps` get, create and update; `leases` for
 `--leader-elect`; `events` create and patch. See `deploy/kubernetes/rbac.yaml`.
 
 ## Open decisions

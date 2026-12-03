@@ -37,6 +37,9 @@ type controller struct {
 	waited bool
 	// wouldDo is the action this step skipped in a dry run.
 	wouldDo string
+	// group and obs are this poll's view, used to sync active ports after the save.
+	group *workload.Group
+	obs   engine.Observation
 }
 
 type view struct {
@@ -90,11 +93,15 @@ func load(ctx context.Context, wl workload.Workload, eng engine.Engine, store jo
 
 func (fsm *controller) Step(ctx context.Context) error {
 	fsm.pending, fsm.callErr, fsm.wouldDo = nil, nil, ""
+	fsm.group, fsm.obs = nil, engine.Observation{}
 	next := fsm.record()
 	err := fsm.step(ctx, &next)
 	if err == nil {
 		next.WouldDo = fsm.wouldDo
 		err = fsm.save(ctx, &next)
+		if err == nil {
+			fsm.called(fsm.syncActivePorts(ctx, &next))
+		}
 	}
 	err = errors.Join(err, fsm.callErr)
 	current := fsm.record()
@@ -151,6 +158,47 @@ func (fsm *controller) would(action string) bool {
 		fsm.wouldDo = action
 	}
 	return fsm.config.DryRun
+}
+
+// syncActivePorts tells the workload which ports the router may use: the ports of admitted members only.
+// A member that is admitted but unhealthy keeps its port; the router's native-health check hides it.
+func (fsm *controller) syncActivePorts(ctx context.Context, next *Record) error {
+	if fsm.config.DryRun || fsm.group == nil {
+		return nil
+	}
+	ports := activePorts(fsm.obs, next.Members)
+	var errs []error
+	for index := range fsm.group.Pods {
+		pod := &fsm.group.Pods[index]
+		if pod.State == workload.PodTerminating {
+			continue
+		}
+		saved, ok := next.Pods[pod.UID]
+		if !ok || saved.Removing {
+			continue
+		}
+		desired := ports[pod.UID]
+		if pod.ActivePortsSet && slices.Equal(desired, pod.ActivePorts) {
+			continue
+		}
+		errs = append(errs, fsm.wl.SetActivePorts(ctx, workload.PodRef{Name: pod.Name, UID: pod.UID}, desired))
+	}
+	return errors.Join(errs...)
+}
+
+func activePorts(obs engine.Observation, members map[engine.MemberID]MemberState) map[string][]int {
+	ports := map[string][]int{}
+	for index := range obs.Members {
+		member := &obs.Members[index]
+		if member.Port < 1 || member.Pod.UID == "" || members[member.ID()] != Admitted {
+			continue
+		}
+		ports[member.Pod.UID] = append(ports[member.Pod.UID], member.Port)
+	}
+	for _, list := range ports {
+		slices.Sort(list)
+	}
+	return ports
 }
 
 func (fsm *controller) step(ctx context.Context, next *Record) error {
@@ -295,6 +343,7 @@ func (fsm *controller) start(ctx context.Context, next *Record, group *workload.
 		}
 	}
 	obs := fsm.eng.Observe(ctx, group.Pods)
+	fsm.group, fsm.obs = group, obs
 	for index := range group.Pods {
 		pod := &group.Pods[index]
 		hasMember := slices.ContainsFunc(obs.Members, func(member engine.Member) bool { return member.Pod.UID == pod.UID })
@@ -355,6 +404,7 @@ func (fsm *controller) comparePods(ctx context.Context, next *Record, group *wor
 
 func (fsm *controller) connect(ctx context.Context, next *Record, group *workload.Group) *view {
 	current := &view{group: group, obs: fsm.eng.Observe(ctx, group.Pods), members: map[engine.MemberID]*engine.Member{}}
+	fsm.group, fsm.obs = group, current.obs
 	if next.Members == nil {
 		next.Members = map[engine.MemberID]MemberState{}
 	}

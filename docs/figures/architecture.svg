@@ -64,7 +64,8 @@
 <text x="845.0" y="642.0" font-size="12" fill="#5f6368" text-anchor="middle" xml:space="preserve">export</text>
 <path d="M 1030.0 530.0 L 1030.0 500.0" fill="none" stroke="#8430ce" stroke-width="1.8"/>
 <polygon points="1030.0,500.0 1033.9,509.2 1026.1,509.2" fill="#8430ce"/>
-<text x="1042.0" y="520.0" font-size="12" fill="#8430ce" text-anchor="start" xml:space="preserve">routes on native health</text>
+<text x="1042.0" y="506.0" font-size="12" fill="#8430ce" text-anchor="start" xml:space="preserve">routes on native health</text>
+<text x="1042.0" y="522.0" font-size="12" fill="#8430ce" text-anchor="start" xml:space="preserve">and active ports</text>
 <line x1="32.0" y1="756.0" x2="62.0" y2="756.0" stroke="#1a73e8" stroke-width="2"/>
 <text x="70.0" y="760.0" font-size="12.5" fill="#5f6368" text-anchor="start" xml:space="preserve">controller call</text>
 <line x1="203.1" y1="756.0" x2="233.1" y2="756.0" stroke="#1e8e3e" stroke-width="2"/>

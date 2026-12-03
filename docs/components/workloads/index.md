@@ -2,17 +2,19 @@
 
 ## What it does
 
-The workload plugin owns the Pods of one engine group. It does four things:
+The workload plugin owns the Pods of one engine group. It does five things:
 
 - **reports** the group's Pods as they are right now,
 - **replaces** named Pods with new Pods in the same place, while the rest of the group keeps running,
 - **recreates** the whole group,
 - **releases** Pods: removes them and frees their GPUs. It never adds Pods.
+- **opens ports** to the router: writes which serving ports on a Pod may take traffic.
 
 It remembers nothing: no earlier calls, no earlier groups. Every answer comes from the cluster as it is now, so a
 restarted IRO or a new leader gets the same answers. Deciding whether this is still the same group is the
 [controller's](../controller.md#same-group-or-a-new-one) job. It knows nothing about engines beyond which of
-its containers run one: no ranks, ports or processes. Each workload type brings its own plugin.
+its containers run one: no ranks, processes, or which ports an engine serves. It writes the port numbers the
+controller gives it, without interpreting them. Each workload type brings its own plugin.
 
 ## What it talks to
 
@@ -22,6 +24,7 @@ its containers run one: no ranks, ports or processes. Each workload type brings 
 | | `Reset` | when Pods hold only removed members | nothing; the next `Discover` shows the new Pods |
 | | `ResetAll` | when the whole group must be recreated | nothing; the next `Discover` shows the new group |
 | | `Release` | when failed Pods are given back | nothing; the next `Discover` shows them gone |
+| | `SetActivePorts` | after a poll that saved the record, when a Pod's reported ports differ | nothing; the Pod's routing annotation shows the admitted ports |
 | Workload → Kubernetes | its own Kubernetes objects | inside the calls above | |
 
 It never talks to the engine. How often a group may be recreated, and when to stop, is the workload's own
@@ -36,6 +39,7 @@ restart policy: IRO has no reset budget of its own.
 | `Identity` | the UID plus the engine containers' IDs and restart counts |
 | `Node` | where it runs, empty until scheduled |
 | `State` | `Starting`, `Ready` (every container runs and it has an IP) or `Terminating` |
+| `ActivePorts`, `ActivePortsSet` | the Pod's routing annotation as `Discover` read it: the ports, and whether the annotation was present and valid |
 
 Once its engine containers run, a Pod's `Identity` changes only when the Pod is replaced or an engine container
 restarts. A restarted engine is never mistaken for the old one, and a sidecar restart does not look like lost
@@ -155,6 +159,29 @@ Release(ctx, []PodRef{{"pod-3", "d1"}})
 // a workload that cannot: returns ErrUnsupported, changes nothing.
 ```
 
+## Opening ports to the router
+
+`SetActivePorts` tells the router which serving ports on one Pod may take traffic. The controller calls it after
+a poll that saved the record, when the Pod's admitted ports differ from the annotation `Discover` reported. An
+empty list closes the Pod.
+
+| | |
+|---|---|
+| **Input** | one Pod, as the controller last saw it, and the ports that may take traffic |
+| **Output** | `nil` once the Pod has the list, or once no Pod with that UID exists. An error otherwise. |
+| **Side effects** | the workload's routing annotation on that Pod changes |
+
+```go
+SetActivePorts(ctx, PodRef{"pod-3", "d2"}, []int{8002})
+// first call: pod-3's routing annotation lists 8002. Returns nil.
+// the same call again: the list is unchanged. Returns nil, writes nothing.
+// a late call for UID d1: the Pod was replaced, so nothing changes. Returns nil.
+```
+
+The controller skips a Pod whose reported annotation already matches. The workload also writes only when the
+value changes, and it ignores a Pod whose UID no longer matches. A Pod starts with no active ports, so the
+router cannot send it traffic before its members are admitted.
+
 ## Later: disaggregated sets
 
 A prefill/decode set holds several engine groups with different roles. Proposal: each engine group is one
@@ -171,6 +198,7 @@ type Workload interface {
     Reset(ctx context.Context, pods []PodRef) error
     ResetAll(ctx context.Context, pods []PodRef) error
     Release(ctx context.Context, pods []PodRef) error
+    SetActivePorts(ctx context.Context, pod PodRef, ports []int) error
 }
 ```
 
@@ -185,13 +213,15 @@ type Group struct {
 }
 
 type Pod struct {
-    Name     string
-    UID      string
-    IP       string
-    Index    int
-    Identity string
-    Node     string
-    State    PodState
+    Name           string
+    UID            string
+    IP             string
+    Index          int
+    Identity       string
+    Node           string
+    State          PodState
+    ActivePorts    []int
+    ActivePortsSet bool
 }
 
 type PodState string

@@ -245,6 +245,13 @@ func TestObserveRanksPerPod(t *testing.T) {
 	if !slices.Equal(names, []string{"dp0@id0", "dp1@id0", "dp2@id1", "dp3@id1"}) || obs.Members[3].Serving {
 		t.Fatalf("members %+v", obs.Members)
 	}
+	ports := make([]int, 0, len(obs.Members))
+	for _, member := range obs.Members {
+		ports = append(ports, member.Port)
+	}
+	if !slices.Equal(ports, []int{8000, 8001, 8000, 8001}) {
+		t.Fatalf("ports %v", ports)
+	}
 }
 
 func TestObserveRejectsWrongRank(t *testing.T) {

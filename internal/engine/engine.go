@@ -39,11 +39,13 @@ type Member struct {
 	Pod         workload.PodRef
 	PodIdentity string
 	Name        string
-	Serving     bool
-	Terminal    bool
-	Unknown     bool
-	Joinable    bool
-	Detail      string
+	// Port is the member's serving port on its Pod. Zero means unknown.
+	Port     int
+	Serving  bool
+	Terminal bool
+	Unknown  bool
+	Joinable bool
+	Detail   string
 }
 
 func (member *Member) ID() MemberID { return MemberID(member.Name + "@" + member.PodIdentity) }

@@ -20,6 +20,7 @@ export default {
           link: {type: 'doc', id: 'components/workloads/index'},
           items: ['components/workloads/lws'],
         },
+        'components/routing',
         'components/journal',
         'components/telemetry',
       ],

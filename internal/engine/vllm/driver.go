@@ -32,6 +32,7 @@ func (eng *Engine) Observe(ctx context.Context, pods []workload.Pod) engine.Obse
 			number := pod.Index*eng.options.RanksPerPod + local
 			member := engine.Member{
 				Pod: workload.PodRef{Name: pod.Name, UID: pod.UID}, PodIdentity: pod.Identity, Name: fmt.Sprintf("dp%d", number),
+				Port: eng.options.APIPort + local,
 			}
 			observation.Members = append(observation.Members, member)
 			found[member.ID()] = &rank{
