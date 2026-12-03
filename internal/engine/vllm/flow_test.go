@@ -149,14 +149,18 @@ type lwsToday struct {
 	pods      []workload.Pod
 	resetAll  int
 	resetCall int
+	replace   func([]workload.PodRef) error
 }
 
 func (wl *lwsToday) Discover(context.Context) (workload.Group, error) {
 	return workload.Group{Pods: slices.Clone(wl.pods)}, nil
 }
 
-func (wl *lwsToday) Reset(context.Context, []workload.PodRef) error {
+func (wl *lwsToday) Reset(_ context.Context, pods []workload.PodRef) error {
 	wl.resetCall++
+	if wl.replace != nil {
+		return wl.replace(pods)
+	}
 	return workload.ErrUnsupported
 }
 
