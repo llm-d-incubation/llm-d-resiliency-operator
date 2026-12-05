@@ -14,19 +14,21 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
 )
 
 type Options struct {
-	APIKeyFile  string
-	HTTPS       bool
-	CAFile      string
-	APIPort     int
-	RanksPerPod int
-	StorePort   int
-	Timeout     time.Duration
+	APIKeyFile   string
+	HTTPS        bool
+	CAFile       string
+	APIPort      int
+	RanksPerPod  int
+	StorePort    int
+	Timeout      time.Duration
+	PauseTimeout time.Duration
 }
 
 func (options *Options) BindFlags(flags *flag.FlagSet) {
@@ -38,10 +40,13 @@ func (options *Options) BindFlags(flags *flag.FlagSet) {
 	flags.IntVar(&options.StorePort, "vllm-store-port", 29600,
 		"base port for a new FT store when a reconfig removes the rank that hosts it; rank r listens on base + r")
 	flags.DurationVar(&options.Timeout, "vllm-timeout", 5*time.Second, "timeout of one status, health or apply request")
+	flags.DurationVar(&options.PauseTimeout, "vllm-pause-timeout", 60*time.Second,
+		"longest time to wait for paused ranks to report unhealthy")
 }
 
 func (options *Options) New() (engine.Engine, error) {
-	if options.RanksPerPod < 1 || options.Timeout <= 0 || !validPort(options.APIPort) || !validPort(options.StorePort) {
+	if options.RanksPerPod < 1 || options.Timeout <= 0 || options.PauseTimeout <= 0 ||
+		!validPort(options.APIPort) || !validPort(options.StorePort) {
 		return nil, errors.New("invalid --vllm-* flags")
 	}
 	var apiKey string
@@ -88,9 +93,45 @@ type Engine struct {
 	apiKey  string
 	options Options
 	client  *http.Client
+
+	mu    sync.Mutex
+	stage map[string]recoveryStage
+}
+
+type recoveryStage struct {
+	paused      bool
+	instruction string
 }
 
 func (*Engine) Capabilities() engine.Capabilities { return engine.Capabilities{} }
+
+func (eng *Engine) recorded(id string) recoveryStage {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	return eng.stage[id]
+}
+
+func (eng *Engine) recordPause(id string) {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if eng.stage == nil {
+		eng.stage = map[string]recoveryStage{}
+	}
+	stage := eng.stage[id]
+	stage.paused = true
+	eng.stage[id] = stage
+}
+
+func (eng *Engine) recordInstruction(id, instruction string) {
+	eng.mu.Lock()
+	defer eng.mu.Unlock()
+	if eng.stage == nil {
+		eng.stage = map[string]recoveryStage{}
+	}
+	stage := eng.stage[id]
+	stage.instruction = instruction
+	eng.stage[id] = stage
+}
 
 type rank struct {
 	Rank      int

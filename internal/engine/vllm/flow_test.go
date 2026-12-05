@@ -49,6 +49,10 @@ func (sim *cluster) apply(fake *fakeRank, payload map[string]any) {
 	defer sim.mu.Unlock()
 	id := fmt.Sprint(payload["request_id"])
 	sim.applies = append(sim.applies, fmt.Sprintf("%s:%v:dp%d", id, payload["instruction"], fake.rank))
+	if payload["instruction"] == "pause" {
+		// The fake rank reports unhealthy with FaultTolerancePause after this hook.
+		return
+	}
 	current := fake.get()
 	if status := current["status"]; status != "unhealthy" {
 		fake.put(map[string]any{
@@ -234,6 +238,14 @@ func (run *flow) fault(dead ...int) {
 	}
 }
 
+func (run *flow) idleFault(dead ...int) {
+	for rank, fake := range run.fleet.ranks {
+		if slices.Contains(dead, rank) {
+			fake.set("dead", nil)
+		}
+	}
+}
+
 func served(record *enginefault.Record) bool {
 	return record.Phase == enginefault.Serving && record.Reconfig == nil && len(record.Verifying) == 0 && record.Incident == nil
 }
@@ -415,14 +427,64 @@ func TestFlowSecondFaultRemovesAnotherRank(t *testing.T) {
 	}
 }
 
-func TestFlowWedgedRankResetsTheGroup(t *testing.T) {
+func TestFlowIdleMemberDies(t *testing.T) {
+	t.Parallel()
+	run := newFlow(t)
+	run.idleFault(3)
+	record := run.until("shrunk and kept below full", kept("dp3@id3"))
+	if run.wl.resetAll != 0 {
+		t.Fatalf("a single dead rank must not reset the group, resets %d, applies %v", run.wl.resetAll, run.sim.applies)
+	}
+	if len(record.Members) != 4 || record.Members[engine.MemberID("dp3@id3")] != enginefault.Rejected {
+		t.Fatalf("members %v", record.Members)
+	}
+	paused, scaled := 0, 0
+	for _, apply := range run.sim.applies {
+		switch {
+		case strings.Contains(apply, ":pause:"):
+			paused++
+		case strings.Contains(apply, ":scale_down:"):
+			scaled++
+		default:
+			t.Fatalf("unexpected apply %v", run.sim.applies)
+		}
+	}
+	if paused != 3 || scaled != 3 {
+		t.Fatalf("applies %v, want one pause and one scale_down per survivor", run.sim.applies)
+	}
+	for _, survivor := range []int{0, 1, 2} {
+		if run.fleet.ranks[survivor].prompts != 1 {
+			t.Fatalf("survivor dp%d should only be verified, prompts %d", survivor, run.fleet.ranks[survivor].prompts)
+		}
+	}
+	if run.fleet.ranks[3].prompts != 0 {
+		t.Fatalf("removed dp3 should never be verified, prompts %d", run.fleet.ranks[3].prompts)
+	}
+}
+
+func TestFlowWedgedRankIsPaused(t *testing.T) {
 	t.Parallel()
 	run := newFlow(t)
 	run.fault(1)
 	run.fleet.ranks[3].set("healthy", nil)
-	run.until("reset", func(record enginefault.Record) bool { return record.Phase == enginefault.Starting })
-	if run.wl.resetAll == 0 || len(run.sim.applies) != 0 {
+	record := run.until("shrunk and kept below full", kept("dp1@id1"))
+	if run.wl.resetAll != 0 {
 		t.Fatalf("group resets %d, applies %v", run.wl.resetAll, run.sim.applies)
+	}
+	if len(record.Members) != 4 || record.Members[engine.MemberID("dp1@id1")] != enginefault.Rejected {
+		t.Fatalf("members %v", record.Members)
+	}
+	paused, scaled := 0, 0
+	for _, apply := range run.sim.applies {
+		if strings.HasSuffix(apply, ":pause:dp3") {
+			paused++
+		}
+		if strings.Contains(apply, ":scale_down:") {
+			scaled++
+		}
+	}
+	if paused != 1 || scaled != 3 {
+		t.Fatalf("applies %v", run.sim.applies)
 	}
 }
 

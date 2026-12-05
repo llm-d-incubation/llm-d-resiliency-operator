@@ -15,10 +15,13 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"time"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
+
+const pausePollInterval = 250 * time.Millisecond
 
 func (eng *Engine) Observe(ctx context.Context, pods []workload.Pod) engine.Observation {
 	observation := engine.Observation{}
@@ -54,6 +57,9 @@ func (eng *Engine) Observe(ctx context.Context, pods []workload.Pod) engine.Obse
 }
 
 func (eng *Engine) read(ctx context.Context, target *rank) {
+	target.Reached, target.Health = false, 0
+	target.Status, target.FaultInfo, target.FTState, target.FTError, target.RequestID, target.Error = "", "", "", "", "", ""
+	target.Mask = nil
 	var status struct {
 		SchemaVersion int `json:"schema_version"`
 		Engines       []struct {
@@ -94,27 +100,7 @@ func (eng *Engine) read(ctx context.Context, target *rank) {
 	target.Reached = true
 }
 
-func (eng *Engine) Probe(ctx context.Context, observation engine.Observation) error {
-	payload := map[string]any{"prompt": "ping", "max_tokens": 1}
-	var mu sync.Mutex
-	var errs []error
-	var wg sync.WaitGroup
-	for id, target := range ranksOf(observation) {
-		if target.serving() {
-			wg.Go(func() {
-				probeCtx, cancel := context.WithTimeout(ctx, eng.options.Timeout)
-				defer cancel()
-				if _, _, err := eng.call(probeCtx, http.MethodPost, target.Address, "/v1/completions", payload); err != nil {
-					mu.Lock()
-					errs = append(errs, fmt.Errorf("probe %s: %w", id, err))
-					mu.Unlock()
-				}
-			})
-		}
-	}
-	wg.Wait()
-	return errors.Join(errs...)
-}
+func (*Engine) Probe(context.Context, engine.Observation) error { return nil }
 
 //nolint:gocritic // The interface passes the reconfig by value.
 func (eng *Engine) Apply(
@@ -135,6 +121,11 @@ func (eng *Engine) Apply(
 			return nil, fmt.Errorf("%s is not a terminal member of the observation", id)
 		}
 	}
+	stage := eng.recorded(reconfig.ID)
+	if stage.instruction != "" || inFlight(found, reconfig) {
+		return accepted(reconfig.Participants), nil
+	}
+
 	instruction, params := "retry", map[string]any{}
 	if len(reconfig.Remove) > 0 {
 		var err error
@@ -143,6 +134,119 @@ func (eng *Engine) Apply(
 			return nil, err
 		}
 	}
+	if !stage.paused {
+		if err := eng.pause(ctx, found, reconfig); err != nil {
+			return nil, err
+		}
+		eng.recordPause(reconfig.ID)
+	}
+	if !allUnhealthy(found, reconfig.Participants) {
+		if err := eng.waitUnhealthy(ctx, found, reconfig.Participants); err != nil {
+			return nil, err
+		}
+	}
+	acceptances := eng.send(ctx, found, reconfig, instruction, params)
+	if err := acceptedAll(acceptances, instruction); err != nil {
+		return acceptances, err
+	}
+	eng.recordInstruction(reconfig.ID, instruction)
+	return acceptances, nil
+}
+
+// pause stops admission on every healthy participant. A build without the pause instruction answers 400, so a
+// one-token completion forces a step and lets the idle rank notice the fault instead.
+//
+//nolint:gocritic // The interface passes the reconfig by value.
+func (eng *Engine) pause(ctx context.Context, found ranks, reconfig engine.Reconfig) error {
+	payload := map[string]any{"instruction": "pause", "request_id": reconfig.ID, "params": map[string]any{}}
+	ping := map[string]any{"prompt": "ping", "max_tokens": 1}
+	var mu sync.Mutex
+	var errs []error
+	var wg sync.WaitGroup
+	for _, id := range reconfig.Participants {
+		r := found[id]
+		if r == nil || !r.serving() {
+			continue
+		}
+		wg.Go(func() {
+			callCtx, cancel := context.WithTimeout(ctx, eng.options.Timeout)
+			_, code, err := eng.call(callCtx, http.MethodPost, r.Address, "/v1/fault_tolerance/apply", payload)
+			cancel()
+			switch {
+			case err == nil && code == http.StatusAccepted:
+				return
+			case code == http.StatusBadRequest:
+				pingCtx, pingCancel := context.WithTimeout(ctx, eng.options.Timeout)
+				_, pingCode, pingErr := eng.call(pingCtx, http.MethodPost, r.Address, "/v1/completions", ping)
+				pingCancel()
+				if pingErr != nil && pingCode != http.StatusServiceUnavailable {
+					mu.Lock()
+					errs = append(errs, fmt.Errorf("pause %s: %w; completion: %w", id, err, pingErr))
+					mu.Unlock()
+				}
+			default:
+				if err == nil {
+					err = fmt.Errorf("HTTP %d, want 202", code)
+				}
+				mu.Lock()
+				errs = append(errs, fmt.Errorf("pause %s: %w", id, err))
+				mu.Unlock()
+			}
+		})
+	}
+	wg.Wait()
+	return errors.Join(errs...)
+}
+
+func (eng *Engine) waitUnhealthy(ctx context.Context, found ranks, participants []engine.MemberID) error {
+	waitCtx, cancel := context.WithTimeout(ctx, eng.options.PauseTimeout)
+	defer cancel()
+	ticker := time.NewTicker(pausePollInterval)
+	defer ticker.Stop()
+	for {
+		if err := eng.readAll(waitCtx, found, participants); err != nil {
+			return err
+		}
+		ready := true
+		for _, id := range participants {
+			r := found[id]
+			switch {
+			case r == nil || !r.Reached:
+				ready = false
+			case r.dead():
+				return fmt.Errorf("%s died while pausing", id)
+			case r.Status != "unhealthy":
+				ready = false
+			}
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-waitCtx.Done():
+			return fmt.Errorf("waiting for %v to report unhealthy: %w", participants, waitCtx.Err())
+		case <-ticker.C:
+		}
+	}
+}
+
+func (eng *Engine) readAll(ctx context.Context, found ranks, participants []engine.MemberID) error {
+	var wg sync.WaitGroup
+	for _, id := range participants {
+		r := found[id]
+		if r == nil {
+			continue
+		}
+		wg.Go(func() { eng.read(ctx, r) })
+	}
+	wg.Wait()
+	return ctx.Err()
+}
+
+//nolint:gocritic // The interface passes the reconfig by value.
+func (eng *Engine) send(
+	ctx context.Context, found ranks, reconfig engine.Reconfig, instruction string, params map[string]any,
+) []engine.Acceptance {
 	payload := map[string]any{"instruction": instruction, "request_id": reconfig.ID, "params": params}
 	acceptances := make([]engine.Acceptance, len(reconfig.Participants))
 	var wg sync.WaitGroup
@@ -162,12 +266,43 @@ func (eng *Engine) Apply(
 		})
 	}
 	wg.Wait()
+	return acceptances
+}
+
+func accepted(ids []engine.MemberID) []engine.Acceptance {
+	acceptances := make([]engine.Acceptance, len(ids))
+	for index, id := range ids {
+		acceptances[index] = engine.Acceptance{Member: id, Accepted: true}
+	}
+	return acceptances
+}
+
+func acceptedAll(acceptances []engine.Acceptance, instruction string) error {
 	for _, acceptance := range acceptances {
 		if !acceptance.Accepted {
-			return acceptances, fmt.Errorf("%s did not accept %s: %s", acceptance.Member, instruction, acceptance.Error)
+			return fmt.Errorf("%s did not accept %s: %s", acceptance.Member, instruction, acceptance.Error)
 		}
 	}
-	return acceptances, nil
+	return nil
+}
+
+//nolint:gocritic // The interface passes the reconfig by value.
+func inFlight(found ranks, reconfig engine.Reconfig) bool {
+	for _, id := range reconfig.Participants {
+		if r := found[id]; r != nil && r.RequestID == reconfig.ID {
+			return true
+		}
+	}
+	return false
+}
+
+func allUnhealthy(found ranks, participants []engine.MemberID) bool {
+	for _, id := range participants {
+		if r := found[id]; r == nil || !r.Reached || r.Status != "unhealthy" {
+			return false
+		}
+	}
+	return len(participants) > 0
 }
 
 //nolint:gocritic // The interface passes the reconfig by value.

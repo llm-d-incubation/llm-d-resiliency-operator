@@ -338,13 +338,13 @@ def recovery_sequence():
         ],
         [
             (
-                "t1–t2  remove the dead member  ·  recovering",
+                "t1–t2  pause the survivors and remove the dead member  ·  recovering",
                 [
                     ("msg", "c", "d", "Observe(pods)", False),
-                    ("msg", "d", "c", "m3 terminal, m0–m2 paused", True),
+                    ("msg", "d", "c", "m3 terminal, m0–m2 healthy or paused", True),
                     ("msg", "c", "p", "Plan(...)", False),
                     ("msg", "p", "c", "Change: remove m3", True),
-                    ("msg", "c", "d", "Apply(remove m3)", False),
+                    ("msg", "c", "d", "Apply(pause the healthy survivors, then remove m3)", False),
                     ("msg", "c", "p", "Progress(...)", False),
                     ("msg", "p", "c", "Succeeded", True),
                     ("msg", "c", "d", "Verify(m0, m1, m2)", False),
@@ -446,7 +446,7 @@ def recovery_timeline():
         1060,
         0,
         "One member dies: 4 → 3 → 4",
-        "four Pods with one member each · an engine that can grow · the group keeps serving the whole time",
+        "four Pods with one member each · an engine that can grow · the group recovers without a reset",
     )
     y = 96
     for row in TIMELINE:
@@ -480,7 +480,7 @@ def recovery_animation():
         1060,
         300,
         "One member dies: 4 → 3 → 4",
-        "the group keeps serving while IRO removes the dead member and restores capacity",
+        "the group pauses during the change and then serves with fewer members",
     )
     s.parts.append(
         f"<style>.f{{opacity:0;animation:show {step * n}s infinite}}.f0{{opacity:1}}"
