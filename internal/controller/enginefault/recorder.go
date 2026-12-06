@@ -27,16 +27,19 @@ type Recorder interface {
 }
 
 type Incident struct {
-	ID        string            `json:"id"`
-	Opened    time.Time         `json:"opened"`
-	Closed    time.Time         `json:"closed,omitzero"`
-	Cause     string            `json:"cause"`
-	Affected  []engine.MemberID `json:"affected,omitempty"`
-	Pods      []workload.PodRef `json:"pods,omitempty"`
-	Nodes     []string          `json:"nodes,omitempty"`
-	Reconfigs []ReconfigResult  `json:"reconfigs,omitempty"`
-	Outcome   Outcome           `json:"outcome,omitempty"`
-	Durations Durations         `json:"durations"`
+	ID               string            `json:"id"`
+	TargetMembers    int               `json:"target_members,omitempty"`
+	ServingRestored  time.Time         `json:"serving_restored,omitzero"`
+	CapacityRestored time.Time         `json:"capacity_restored,omitzero"`
+	Opened           time.Time         `json:"opened"`
+	Closed           time.Time         `json:"closed,omitzero"`
+	Cause            string            `json:"cause"`
+	Affected         []engine.MemberID `json:"affected,omitempty"`
+	Pods             []workload.PodRef `json:"pods,omitempty"`
+	Nodes            []string          `json:"nodes,omitempty"`
+	Reconfigs        []ReconfigResult  `json:"reconfigs,omitempty"`
+	Outcome          Outcome           `json:"outcome,omitempty"`
+	Durations        Durations         `json:"durations"`
 }
 
 type ReconfigResult struct {

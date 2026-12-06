@@ -20,13 +20,16 @@ import (
 )
 
 type Options struct {
-	APIKeyFile  string
-	HTTPS       bool
-	CAFile      string
-	APIPort     int
-	RanksPerPod int
-	StorePort   int
-	Timeout     time.Duration
+	APIKeyFile   string
+	HTTPS        bool
+	CAFile       string
+	APIPort      int
+	RanksPerPod  int
+	StorePort    int
+	ScaleUpSize  int
+	LauncherPort int
+	DPRPCPort    int
+	Timeout      time.Duration
 }
 
 func (options *Options) BindFlags(flags *flag.FlagSet) {
@@ -38,11 +41,21 @@ func (options *Options) BindFlags(flags *flag.FlagSet) {
 	flags.IntVar(&options.StorePort, "vllm-store-port", 29600,
 		"base port for a new FT store when a reconfig removes the rank that hosts it; rank r listens on base + r")
 	flags.DurationVar(&options.Timeout, "vllm-timeout", 5*time.Second, "timeout of one status, health or apply request")
+	flags.IntVar(&options.ScaleUpSize, "vllm-ft-scale-up-size", 0, "experimental original DP size to restore (0 disables scale-up)")
+	flags.IntVar(&options.LauncherPort, "vllm-ft-launcher-port", 9256, "port of the experimental replacement launcher")
+	flags.IntVar(&options.DPRPCPort, "vllm-dp-rpc-port", 13345, "DP bootstrap port used by replacement ranks")
 }
 
 func (options *Options) New() (engine.Engine, error) {
 	if options.RanksPerPod < 1 || options.Timeout <= 0 || !validPort(options.APIPort) || !validPort(options.StorePort) {
 		return nil, errors.New("invalid --vllm-* flags")
+	}
+	if options.ScaleUpSize != 0 && options.RanksPerPod != 1 {
+		return nil, errors.New("experimental FT scale-up requires one data parallel rank per Pod")
+	}
+	if options.ScaleUpSize != 0 && (options.ScaleUpSize < 2 ||
+		!validPort(options.LauncherPort) || !validPort(options.DPRPCPort)) {
+		return nil, errors.New("invalid vLLM scale-up size or ports")
 	}
 	var apiKey string
 	if options.APIKeyFile != "" {
@@ -90,13 +103,19 @@ type Engine struct {
 	client  *http.Client
 }
 
-func (*Engine) Capabilities() engine.Capabilities { return engine.Capabilities{} }
+func (eng *Engine) Capabilities() engine.Capabilities {
+	return engine.Capabilities{Grow: eng.options.ScaleUpSize > 0, RestoreSize: eng.options.ScaleUpSize}
+}
 
 type rank struct {
 	Rank      int
 	Address   string
 	PodIP     string
+	PodUID    string
 	Reached   bool
+	Standby   bool
+	LaunchID  string
+	launcher  launcherStatus
 	Health    int
 	Status    string
 	FaultInfo string

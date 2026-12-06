@@ -5,6 +5,7 @@ package enginefault
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -14,6 +15,22 @@ import (
 
 func (fsm *controller) watch(ctx context.Context, next *Record, current *view, now time.Time) error {
 	reconfig := *next.Reconfig
+	if next.AwaitingDispatch {
+		plan := fsm.plan(next, current)
+		if len(current.unknown) > 0 || fsm.waitExpired(next, now) || plan.Kind != engine.Change ||
+			!slices.Equal(plan.Participants, reconfig.Participants) ||
+			!slices.Equal(plan.Add, reconfig.Add) || !slices.Equal(plan.Remove, reconfig.Remove) || checkPlan(next, current, &plan) != "" {
+			next.Reconfig, next.AwaitingDispatch, next.ReconfigSince = nil, false, time.Time{}
+			next.Reason = "membership changed before dispatch"
+			return nil
+		}
+		if fsm.would("dispatch reconfig " + reconfig.ID) {
+			return nil
+		}
+		next.AwaitingDispatch = false
+		next.ReconfigSince = now
+		return fsm.apply(ctx, next, current, &reconfig, &plan, now, true)
+	}
 	progress := fsm.eng.Progress(current.obs, reconfig)
 	switch progress.State {
 	case engine.Succeeded:
@@ -25,6 +42,9 @@ func (fsm *controller) watch(ctx context.Context, next *Record, current *view, n
 		}
 		fsm.finishReconfig(next, &progress, now)
 		next.Verifying = append(slices.Clone(reconfig.Participants), reconfig.Add...)
+		if inc := next.Incident; inc != nil && inc.TargetMembers > 0 {
+			next.Verifying = admittedMembers(next)
+		}
 		next.VerifyFailedSince = time.Time{}
 		enter(next, Serving, "reconfig "+reconfig.ID+" succeeded", now)
 		if err := fsm.save(ctx, next); err != nil {
@@ -48,9 +68,30 @@ func (fsm *controller) watch(ctx context.Context, next *Record, current *view, n
 			return fsm.resend(ctx, next, current, &progress, now)
 		}
 	}
-	if now.Sub(next.ReconfigSince) > fsm.config.ApplyTimeout {
+	deadline := fsm.config.ApplyTimeout
+	if len(reconfig.Add) > 0 && len(reconfig.Remove) == 0 && next.Incident != nil && next.Incident.TargetMembers > 0 &&
+		fsm.config.GrowthTimeout > 0 {
+		deadline = fsm.config.GrowthTimeout
+	}
+	if now.Sub(next.ReconfigSince) > deadline {
 		fsm.finishReconfig(next, &progress, now)
 		return fsm.resetAll(ctx, next, ResetApplyDeadline, "reconfig "+reconfig.ID+" did not finish", now)
+	}
+	if progress.State == engine.DispatchPending && !fsm.would("resume reconfig "+reconfig.ID) {
+		plan := engine.Plan{
+			Kind: engine.Change, Participants: reconfig.Participants,
+			Remove: reconfig.Remove, Add: reconfig.Add, Reason: progress.Reason,
+		}
+		if reason := checkMembership(next, current, &plan, true); reason != "" {
+			next.Reason = "waiting to resume: " + reason
+			return nil
+		}
+		for _, id := range plan.Participants {
+			if member := current.members[id]; member == nil || member.Unknown || member.Terminal {
+				return nil
+			}
+		}
+		return fsm.apply(ctx, next, current, &reconfig, &plan, now, false)
 	}
 	return nil
 }
@@ -86,7 +127,11 @@ func (fsm *controller) send(ctx context.Context, next *Record, current *view, pl
 		}
 		affect(next, inc, reconfig.Remove)
 	}
-	return fsm.apply(ctx, next, current, &reconfig, plan, now)
+	if len(reconfig.Add) > 0 && next.Incident != nil && next.Incident.TargetMembers > 0 {
+		next.AwaitingDispatch = true
+		return nil
+	}
+	return fsm.apply(ctx, next, current, &reconfig, plan, now, true)
 }
 
 func (fsm *controller) resend(ctx context.Context, next *Record, current *view, progress *engine.Progress, now time.Time) error {
@@ -105,22 +150,30 @@ func (fsm *controller) resend(ctx context.Context, next *Record, current *view, 
 	}
 	next.ReconfigSince = now
 	next.Reason = plan.Reason + ": " + progress.Reason
-	return fsm.apply(ctx, next, current, &reconfig, &plan, now)
+	return fsm.apply(ctx, next, current, &reconfig, &plan, now, true)
 }
 
 func (fsm *controller) apply(
-	ctx context.Context, next *Record, current *view, reconfig *engine.Reconfig, plan *engine.Plan, now time.Time,
+	ctx context.Context, next *Record, current *view, reconfig *engine.Reconfig, plan *engine.Plan, now time.Time, starting bool,
 ) error {
-	next.Acceptances = nil
 	if err := fsm.save(ctx, next); err != nil {
 		return err
 	}
 	acceptances, err := fsm.eng.Apply(ctx, current.obs, *reconfig)
-	fsm.recorder.ReconfigStarted(reconfig, plan)
+	if starting {
+		fsm.recorder.ReconfigStarted(reconfig, plan)
+	}
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
 	next.Acceptances = acceptances
+	if err == nil {
+		next.Reason = plan.Reason
+	}
+	if errors.Is(err, engine.ErrDispatchPending) {
+		next.Reason = err.Error()
+		return nil
+	}
 	if err != nil {
 		fsm.finishReconfig(next, &engine.Progress{State: engine.Failed, Scope: engine.Group, Reason: err.Error()}, now)
 		return fsm.resetAll(ctx, next, ResetReconfigFailed, err.Error(), now)
@@ -129,6 +182,10 @@ func (fsm *controller) apply(
 }
 
 func checkPlan(next *Record, current *view, plan *engine.Plan) string {
+	return checkMembership(next, current, plan, false)
+}
+
+func checkMembership(next *Record, current *view, plan *engine.Plan, resuming bool) string {
 	seen := map[engine.MemberID]bool{}
 	for _, list := range [][]engine.MemberID{plan.Participants, plan.Remove, plan.Add} {
 		for _, id := range list {
@@ -153,7 +210,8 @@ func checkPlan(next *Record, current *view, plan *engine.Plan) string {
 	}
 	for _, id := range plan.Add {
 		member := current.members[id]
-		if next.Members[id] != Candidate || member == nil || !member.Joinable || !joinable(next, current.group, member) {
+		if next.Members[id] != Candidate || member == nil || member.Terminal ||
+			(!resuming && !member.Joinable) || !joinable(next, current.group, member) {
 			return fmt.Sprintf("C2: member %s cannot join", id)
 		}
 	}
@@ -169,10 +227,18 @@ func (fsm *controller) verify(ctx context.Context, next *Record, current *view, 
 		return ctx.Err()
 	}
 	if err == nil {
+		verifiedAt := fsm.now().UTC()
+		started := next.VerifyFailedSince
+		if started.IsZero() {
+			started = now
+		}
 		next.Verifying, next.VerifyFailedSince, next.Reason = nil, time.Time{}, "verified"
 		if inc := next.Incident; inc != nil {
-			inc.Durations.Verify = now.Sub(next.Since)
-			fsm.closeIncident(next, outcome(inc), now)
+			inc.Durations.Verify += verifiedAt.Sub(started)
+			if inc.ServingRestored.IsZero() {
+				inc.ServingRestored = verifiedAt
+			}
+			fsm.finishIfRestored(next, verifiedAt)
 		}
 		return nil
 	}
@@ -219,6 +285,6 @@ func (fsm *controller) finishReconfig(next *Record, progress *engine.Progress, n
 		inc.Reconfigs = append(inc.Reconfigs, ReconfigResult{Reconfig: reconfig, Progress: result})
 		inc.Durations.Apply += now.Sub(next.ReconfigSince)
 	}
-	next.Reconfig, next.ReconfigSince, next.Acceptances = nil, time.Time{}, nil
+	next.Reconfig, next.ReconfigSince, next.Acceptances, next.AwaitingDispatch = nil, time.Time{}, nil, false
 	fsm.later(func() { fsm.recorder.ReconfigFinished(&reconfig, result) })
 }
