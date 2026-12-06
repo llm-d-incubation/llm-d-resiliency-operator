@@ -49,13 +49,17 @@ test('a serving replacement resets the group before planning', () => {
   assert.ok(!step.calls.some((c) => c.call.startsWith('Plan')));
 });
 
-test('the hang and transient examples require different plans', () => {
+test('the hang example pauses the healthy rank and the transient example does not', () => {
   const hang = frames(scenario('member-hangs'))[1];
   assert.equal(hang.pods[2].members.dp2.status, 'healthy');
-  assert.match(hang.calls.find((c) => c.to === 'policy').out, /^Wait/);
+  assert.match(hang.calls.find((c) => c.to === 'policy').out, /^Change/);
+  const hangApply = frames(scenario('member-hangs')).find((s) => (s.calls || []).some((c) => c.call.startsWith('Apply')));
+  assert.ok(hangApply.calls.find((c) => c.call.startsWith('Apply')).requests.some((r) => r.in.includes('"instruction":"pause"')));
   const transient = frames(scenario('transient-fault'))[1];
   assert.ok(transient.pods.every((p) => Object.values(p.members)[0].status === 'unhealthy'));
   assert.match(transient.calls.find((c) => c.to === 'policy').out, /^Change/);
+  const transientApply = frames(scenario('transient-fault')).find((s) => (s.calls || []).some((c) => c.call.startsWith('Apply')));
+  assert.ok(!transientApply.calls.find((c) => c.call.startsWith('Apply')).requests.some((r) => r.in.includes('"instruction":"pause"')));
 });
 
 test('legacy member strings and replacement UIDs still work', () => {

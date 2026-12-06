@@ -2,10 +2,10 @@
 
 A member stops making progress without dying. Nothing proves it is gone, so nothing can be removed.
 
-- **IRO sees:** members stop making progress, none terminal; the policy says `Wait`
-- **IRO does:** waits for the engine, then resets the group when `--ft-diagnosis-timeout` passes
-- **Ends with:** a new group
-- **Rules:** [only members the engine reports dead are removed (C1)](../components/controller.md#safety-checks),
-  [reconfigs](../components/controller.md#repairing-a-fault)
+- **IRO sees:** some members report `unhealthy` while the stuck member still reports `healthy`
+- **IRO does:** pauses the healthy member, then retries the group
+- **Ends with:** the same members, serving
+- **Rules:** [a reconfig that changes no members cannot repeat within 2 minutes
+  (C6)](../components/controller.md#safety-checks), [reconfigs](../components/controller.md#repairing-a-fault)
 
 [example member-hangs]: ../scenarios/member-hangs.json
