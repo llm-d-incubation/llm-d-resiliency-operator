@@ -419,6 +419,12 @@ func TestProgress(t *testing.T) {
 			},
 			state: engine.NotStarted,
 		},
+		"one paused, one healthy": {
+			setup: func(r []*fakeRank) {
+				r[0].set("unhealthy", map[string]any{"fault_info": "FaultTolerancePause"})
+			},
+			state: engine.NotStarted,
+		},
 		"pause in progress": {
 			setup: func(r []*fakeRank) {
 				r[0].unhealthy()
