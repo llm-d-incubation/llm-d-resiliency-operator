@@ -158,6 +158,21 @@ func newFleet(t *testing.T, pods, perPod int) *fleet {
 			return dialer.DialContext(ctx, network, servers[fake])
 		},
 	}}}
+	upstream := test.eng.client.Transport
+	test.eng.client.Transport = testTransport(func(req *http.Request) (*http.Response, error) {
+		for i := range test.pods {
+			pod := &test.pods[i]
+			if req.URL.Path == fmt.Sprintf("/ranks/%d", pod.Index) && req.URL.Hostname() == pod.IP {
+				response := httptest.NewRecorder()
+				reply(response, launcherStatus{
+					UID: pod.UID, Rank: &pod.Index, Size: test.eng.options.ScaleUpSize,
+					LocalDPSize: perPod, State: "started", RequestID: "initial",
+				})
+				return response.Result(), nil
+			}
+		}
+		return upstream.RoundTrip(req)
+	})
 	return test
 }
 

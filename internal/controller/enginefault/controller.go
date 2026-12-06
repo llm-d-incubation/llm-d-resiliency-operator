@@ -16,13 +16,15 @@ type Controller interface {
 }
 
 type Config struct {
-	PollInterval     time.Duration
-	DiagnosisTimeout time.Duration
-	ApplyTimeout     time.Duration
-	VerifyTimeout    time.Duration
-	UnseenTimeout    time.Duration
-	FlapWindow       time.Duration
-	CapacityRestore  CapacityRestore
+	PollInterval        time.Duration
+	DiagnosisTimeout    time.Duration
+	ApplyTimeout        time.Duration
+	VerifyTimeout       time.Duration
+	UnseenTimeout       time.Duration
+	FlapWindow          time.Duration
+	CapacityRestore     CapacityRestore
+	CapacityWaitTimeout time.Duration
+	GrowthTimeout       time.Duration
 	// DryRun decides as usual but only records what it would do. See docs/components/controller.md#dry-run.
 	DryRun bool
 }
@@ -61,17 +63,19 @@ type PodRecord struct {
 
 // Record is what the journal stores.
 type Record struct {
-	Phase  Phase     `json:"phase"`
-	Since  time.Time `json:"since"`
-	Reason string    `json:"reason"`
+	VerifiedLayouts map[string]string `json:"verified_layouts,omitempty"`
+	Phase           Phase             `json:"phase"`
+	Since           time.Time         `json:"since"`
+	Reason          string            `json:"reason"`
 
 	Pods    map[string]PodRecord            `json:"pods"`
 	Members map[engine.MemberID]MemberState `json:"members"`
 
-	Reconfig      *engine.Reconfig    `json:"reconfig,omitempty"`
-	ReconfigSince time.Time           `json:"reconfig_since,omitzero"`
-	Acceptances   []engine.Acceptance `json:"acceptances,omitempty"`
-	Verifying     []engine.MemberID   `json:"verifying,omitempty"`
+	Reconfig         *engine.Reconfig    `json:"reconfig,omitempty"`
+	AwaitingDispatch bool                `json:"awaiting_dispatch,omitempty"`
+	ReconfigSince    time.Time           `json:"reconfig_since,omitzero"`
+	Acceptances      []engine.Acceptance `json:"acceptances,omitempty"`
+	Verifying        []engine.MemberID   `json:"verifying,omitempty"`
 
 	LastNoChangeReconfig time.Time `json:"last_no_change_reconfig,omitzero"`
 	VerifyFailedSince    time.Time `json:"verify_failed_since,omitzero"`
@@ -79,7 +83,8 @@ type Record struct {
 	UnseenByDiscover     bool      `json:"unseen_by_discover,omitempty"`
 	RecreateStopped      bool      `json:"recreate_stopped,omitempty"`
 
-	Incident *Incident `json:"incident,omitempty"`
+	Incident     *Incident `json:"incident,omitempty"`
+	LastIncident *Incident `json:"last_incident,omitempty"`
 
 	// WouldDo is the action a dry run skipped on the last poll.
 	WouldDo string `json:"would_do,omitempty"`
