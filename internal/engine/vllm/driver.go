@@ -288,12 +288,16 @@ func acceptedAll(acceptances []engine.Acceptance, instruction string) error {
 
 //nolint:gocritic // The interface passes the reconfig by value.
 func inFlight(found ranks, reconfig engine.Reconfig) bool {
+	if len(reconfig.Participants) == 0 {
+		return false
+	}
 	for _, id := range reconfig.Participants {
-		if r := found[id]; r != nil && r.RequestID == reconfig.ID {
-			return true
+		rank := found[id]
+		if rank == nil || rank.RequestID != reconfig.ID {
+			return false
 		}
 	}
-	return false
+	return true
 }
 
 func allUnhealthy(found ranks, participants []engine.MemberID) bool {

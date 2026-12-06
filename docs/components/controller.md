@@ -96,7 +96,7 @@ it picks up a recovery where the last leader stopped.
 |---|---|
 | nothing (IRO's first run, or the record was deleted) | starts over in `starting`. A group that serves is admitted again, not reset. |
 | a phase, no reconfig in flight | continues in that phase. Its deadlines restart. |
-| a reconfig in flight | follows its `Progress`. It sends the same reconfig again only if no acceptance was saved and `Progress` says `NotStarted` (see [sending a reconfig](#sending-a-reconfig)). |
+| a reconfig in flight | follows its `Progress`. It sends the same reconfig again when no acceptance was saved and `Progress` says `NotStarted`, or when `Progress` says `Succeeded` from the observation but no acceptance was saved (see [sending a reconfig](#sending-a-reconfig)). |
 | `Verifying` members | continues the check |
 | something it cannot read, or a phase it does not know | an unreadable record: logs it and tries again next poll. An unknown phase: starts over. |
 

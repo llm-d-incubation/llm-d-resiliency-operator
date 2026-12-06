@@ -92,16 +92,30 @@ func (*Engine) Progress(observation engine.Observation, reconfig engine.Reconfig
 	if done == len(reconfig.Participants) {
 		return engine.Progress{State: engine.Succeeded, Reason: fmt.Sprintf("%d ranks healthy", done)}
 	}
-	if !inFlight && allUnhealthy {
-		if pausedFault(found, reconfig.Participants) {
+	if !inFlight && !anyUnread(found, reconfig.Participants) {
+		switch {
+		case !allUnhealthy:
+			return engine.Progress{State: engine.NotStarted, Reason: "the pause is incomplete; apply the change"}
+		case pausedFault(found, reconfig.Participants):
 			return engine.Progress{
-				State: engine.NotStarted, Reason: fmt.Sprintf("%d ranks are unhealthy; apply the change", len(reconfig.Participants)),
+				State:  engine.NotStarted,
+				Reason: fmt.Sprintf("%d ranks are unhealthy; apply the change", len(reconfig.Participants)),
 			}
+		default:
+			return failed(fmt.Sprintf("%d ranks are unhealthy without a reconfig ID: they faulted again after the reconfig, "+
+				"or never got it", len(reconfig.Participants)))
 		}
-		return failed(fmt.Sprintf("%d ranks are unhealthy without a reconfig ID: they faulted again after the reconfig, "+
-			"or never got it", len(reconfig.Participants)))
 	}
 	return engine.Progress{State: engine.Running, Reason: fmt.Sprintf("%d of %d ranks healthy", done, len(reconfig.Participants))}
+}
+
+func anyUnread(found ranks, participants []engine.MemberID) bool {
+	for _, id := range participants {
+		if rank := found[id]; rank == nil || !rank.Reached {
+			return true
+		}
+	}
+	return false
 }
 
 func pausedFault(found ranks, participants []engine.MemberID) bool {

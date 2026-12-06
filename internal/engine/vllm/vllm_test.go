@@ -393,7 +393,7 @@ func TestProgress(t *testing.T) {
 		"running":       {setup: func(r []*fakeRank) { r[2].set("unhealthy", ft("recovering", "iro-ft-1")) }, state: engine.Running},
 		"rejected":      {setup: func(r []*fakeRank) { r[2].set("healthy", ft("failed", "iro-ft-1")) }, state: engine.Failed},
 		"other request": {setup: func(r []*fakeRank) { r[3].set("unhealthy", ft("recovering", "other")) }, state: engine.Failed},
-		"stale failure": {setup: func(r []*fakeRank) { r[3].set("unhealthy", ft("failed", "older")) }, state: engine.Running},
+		"stale failure": {setup: func(r []*fakeRank) { r[3].set("unhealthy", ft("failed", "older")) }, state: engine.NotStarted},
 		"vote failed":   {setup: func(r []*fakeRank) { r[0].set("dead", nil) }, state: engine.Failed},
 		"unreachable":   {setup: func(r []*fakeRank) { r[3].down = true }, state: engine.Running},
 		"faulted again": {
@@ -424,7 +424,7 @@ func TestProgress(t *testing.T) {
 				r[0].unhealthy()
 				r[2].set("diagnosing", nil)
 			},
-			state: engine.Running,
+			state: engine.NotStarted,
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -669,6 +669,20 @@ func TestApply(t *testing.T) {
 		for index, rank := range test.ranks {
 			if rank.instructions != 1 || len(rank.applied) != 1 {
 				t.Fatalf("rank %d instructions %d applied %v", index, rank.instructions, rank.applied)
+			}
+		}
+	})
+	t.Run("a partial instruction is not read only", func(t *testing.T) {
+		t.Parallel()
+		test := newFleet(t, 2, 1)
+		test.ranks[0].set("unhealthy", map[string]any{"ft_state": "recovering", "last_ft_request_id": "partial"})
+		reconfig := engine.Reconfig{ID: "partial", Participants: ids("dp0@id0", "dp1@id1")}
+		if _, err := test.eng.Apply(t.Context(), test.observe(t), reconfig); err != nil {
+			t.Fatal(err)
+		}
+		for index, rank := range test.ranks {
+			if rank.instructions != 1 {
+				t.Fatalf("rank %d did not get the instruction: %v", index, rank.applied)
 			}
 		}
 	})

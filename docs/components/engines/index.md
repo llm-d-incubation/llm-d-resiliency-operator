@@ -205,7 +205,7 @@ An error means the reconfig did not start everywhere, and the controller resets 
 |---|---|---|
 | `NotStarted` | the engine can prove no member got it, or the driver can send it now | resends it, if no acceptance was saved |
 | `Running` | not done yet | waits, under the apply deadline |
-| `Succeeded` | every participant finished it | checks the result with `Verify` |
+| `Succeeded` | every participant finished it | checks the result with `Verify` when an acceptance was saved; otherwise sends the reconfig again |
 | `Failed`, scope `Joiners` | only the joiners failed; admitted members are untouched | rejects the joiners, keeps the group |
 | `Failed`, scope `Group` | the group may be broken | resets the group |
 
@@ -221,6 +221,7 @@ An error means the reconfig did not start everywhere, and the controller resets 
 |---|---|
 | Stay `Running` until the engine reports a result for this reconfig, or proves no member got it | the apply deadline covers a reconfig that never finishes |
 | `NotStarted` only when every participant and joiner is observed, could start the reconfig now and has not got it, and the engine would still show a reconfig a member got earlier | otherwise a reconfig that finished before a new fault looks unsent, and sending it again would run it twice |
+| `Succeeded` counts only when the controller saved an acceptance | the observation alone cannot prove an unsent change ran, so a new leader sends the reconfig again |
 | A driver may stage a reconfig, for example by preparing the participants before sending the change | `Apply` returns after the change is sent; `Progress` says `NotStarted` when the change can be sent, and the controller resends the same reconfig |
 | `Failed` with scope `Joiners` only when admitted members are untouched | otherwise the group may be broken and must be reset |
 

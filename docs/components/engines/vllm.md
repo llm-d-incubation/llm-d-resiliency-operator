@@ -46,7 +46,7 @@ Rules that shape the driver:
 | Store host | when the reconfig removes the lowest alive rank: `dp_master_ip` of the lowest participant and `--vllm-store-port` plus its rank, so a second move inside one Pod does not reuse the port the previous host still holds. Ports from `--vllm-store-port` up to it plus the group size must be free. |
 | `Verify` | an 8-token completion on each member; the error names every rank that failed |
 | `Grow` | no: the fault tolerance API cannot add ranks |
-| Same reconfig sent twice | read-only when a participant reports the reconfig's `request_id`, or when the driver recorded the instruction. A resumed operation after a leader change sees the paused participants as `unhealthy` and sends the instruction without pausing again. |
+| Same reconfig sent twice | read-only when a participant reports the reconfig's `request_id`, or when the driver recorded the instruction. A resumed operation pauses any participants still healthy, skips participants already `unhealthy`, and sends the instruction. |
 
 `Verify` and the completion fallback for a build without `pause` use ordinary completion requests and count
 toward vLLM request and token metrics. The API provides no option to exclude them; dashboards and traffic
@@ -72,10 +72,14 @@ does not complete within `--vllm-pause-timeout`, the driver fails the reconfig a
 | a participant is terminal | `Failed`, scope `Group` |
 | `ft_state` is `failed` for this reconfig | `Failed`, scope `Group` |
 | a participant runs another `request_id` | `Failed`, scope `Group` |
-| every participant is `unhealthy` after the pause, with no instruction `request_id` | `NotStarted`: the controller resends the same reconfig, and `Apply` sends the instruction without pausing again |
+| every participant is `unhealthy` after the pause, or the pause is incomplete, with no instruction `request_id` | `NotStarted`: the controller resends the same reconfig, and `Apply` pauses any healthy participants and sends the instruction |
 | a participant is `unhealthy` with no `request_id` and no pause fault: it finished the reconfig and faulted after it, or never got it | `Failed`, scope `Group` |
-| every participant serving | `Succeeded` |
+| every participant serving | `Succeeded`; the controller acts on it only when an acceptance was saved |
 | otherwise | `Running` |
+
+A new leader that finds participants serving but saved no acceptance resends the reconfig. `Apply` pauses any
+healthy participants and sends the instruction. The same path resumes after no pause, a partial pause, or every
+participant already paused.
 
 ## Flags
 
