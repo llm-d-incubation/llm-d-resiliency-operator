@@ -31,9 +31,10 @@ import (
 )
 
 const (
-	labelPrefix     = "leaderworkerset.sigs.k8s.io/"
-	recreatePending = labelPrefix + "group-recreate-pending"
-	budgetExhausted = labelPrefix + "group-restart-budget-exhausted"
+	labelPrefix           = "leaderworkerset.sigs.k8s.io/"
+	recreatePending       = labelPrefix + "group-recreate-pending"
+	budgetExhausted       = labelPrefix + "group-restart-budget-exhausted"
+	activePortsAnnotation = "llm-d.ai/active-ports"
 )
 
 type Options struct {
@@ -108,9 +109,11 @@ func (lws *Workload) Discover(ctx context.Context) (workload.Group, error) {
 		if err != nil {
 			return workload.Group{}, err
 		}
+		active, activeSet := activePortsOf(pod)
 		group.Pods = append(group.Pods, workload.Pod{
 			Name: pod.Name, UID: string(pod.UID), IP: pod.Status.PodIP, Index: worker,
 			Identity: id, Node: pod.Spec.NodeName, State: state(pod),
+			ActivePorts: active, ActivePortsSet: activeSet,
 		})
 	}
 	slices.SortFunc(group.Pods, func(left, right workload.Pod) int { return cmp.Compare(left.Index, right.Index) })
@@ -156,6 +159,74 @@ func (lws *Workload) ResetAll(ctx context.Context, pods []workload.PodRef) error
 
 func (*Workload) Release(context.Context, []workload.PodRef) error {
 	return workload.ErrUnsupported
+}
+
+// activePortsOf reads a Pod's routing annotation. An empty value is a closed Pod; an absent or invalid
+// value is reported as not set so the controller writes one.
+func activePortsOf(pod *corev1.Pod) ([]int, bool) {
+	value, ok := pod.Annotations[activePortsAnnotation]
+	if !ok {
+		return nil, false
+	}
+	if value == "" {
+		return []int{}, true
+	}
+	values := strings.Split(value, ",")
+	ports := make([]int, 0, len(values))
+	for _, item := range values {
+		port, err := strconv.Atoi(strings.TrimSpace(item))
+		if err != nil || port < 1 || port > 65535 {
+			return nil, false
+		}
+		ports = append(ports, port)
+	}
+	slices.Sort(ports)
+	return slices.Compact(ports), true
+}
+
+// SetActivePorts writes the router's view of the Pod's serving ports. It is idempotent: a Pod that already
+// has the value is not patched, and a Pod that is gone or replaced is left alone.
+func (lws *Workload) SetActivePorts(ctx context.Context, ref workload.PodRef, ports []int) error {
+	if ref.UID == "" {
+		return fmt.Errorf("pod %s has no UID", ref.Name)
+	}
+	ordered := slices.Clone(ports)
+	slices.Sort(ordered)
+	ordered = slices.Compact(ordered)
+	for _, port := range ordered {
+		if port < 1 || port > 65535 {
+			return fmt.Errorf("pod %s has invalid port %d", ref.Name, port)
+		}
+	}
+	values := make([]string, len(ordered))
+	for index, port := range ordered {
+		values[index] = strconv.Itoa(port)
+	}
+	value := strings.Join(values, ",")
+
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: lws.namespace, Name: ref.Name}}
+	if err := lws.reader.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return err
+	}
+	if string(pod.UID) != ref.UID {
+		return nil
+	}
+	if current, ok := pod.Annotations[activePortsAnnotation]; ok && current == value {
+		return nil
+	}
+	base := pod.DeepCopy()
+	if pod.Annotations == nil {
+		pod.Annotations = map[string]string{}
+	}
+	pod.Annotations[activePortsAnnotation] = value
+	err := lws.writer.Patch(ctx, pod, client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{}))
+	if apierrors.IsNotFound(err) || apierrors.IsConflict(err) {
+		return nil
+	}
+	return err
 }
 
 func (lws *Workload) delete(ctx context.Context, ref workload.PodRef, options ...client.DeleteOption) error {

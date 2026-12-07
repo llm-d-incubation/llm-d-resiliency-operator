@@ -31,6 +31,7 @@ Rules that shape the driver:
 | Contract | vLLM |
 |---|---|
 | Members per Pod | `--vllm-ranks-per-pod` ranks; rank `i` of Pod `Index` is `dp<Index × ranks + i>` on port `--vllm-api-port + i` |
+| `Port` | each member reports `--vllm-api-port + i`; the controller writes the admitted ranks' ports to the Pod's `llm-d.ai/active-ports` annotation |
 | `Observe` | status and `/health` of every rank of every Pod that has an IP and is not terminating |
 | `Serving` | status `healthy` and `/health` 200 |
 | `Terminal` | status `dead`, or `/health` 503 |
@@ -104,8 +105,11 @@ The server certificate must cover the Pod IP used by IRO.
   `--vllm-api-port` at vLLM's own port, not a proxy's.
 - `/health` stays 200 for a rank that is `dead` while its engine process lives, so a `/health` readiness
   probe keeps sending traffic to it, and it answers 503. Readiness that routes well checks the status
-  endpoint for `healthy`.
+  endpoint for `healthy`. The EPP integration reads `vllm:engine_healthy` and the Pod's active ports instead;
+  see [routing](../routing.md).
 - `engine_recovery_timeout_sec` must leave room for detection plus IRO's diagnosis deadline.
+- The EPP integration needs `vllm:engine_healthy` on each per-rank API server (vLLM PR #55915). The pinned
+  e2e image does not expose it, and the EPP fails closed without it. See [routing](../routing.md).
 - `scale_down` needs EPLB with redundant experts and an all2all backend with timeouts
   (`nixl_ep` or `deepep_low_latency`).
 - Size the redundant experts for the ranks you want to lose in place: the survivors' slots must hold every

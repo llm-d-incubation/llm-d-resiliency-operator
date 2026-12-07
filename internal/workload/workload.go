@@ -14,6 +14,7 @@ type Workload interface {
 	Reset(ctx context.Context, pods []PodRef) error
 	ResetAll(ctx context.Context, pods []PodRef) error
 	Release(ctx context.Context, pods []PodRef) error
+	SetActivePorts(ctx context.Context, pod PodRef, ports []int) error
 }
 
 var ErrUnsupported = errors.New("unsupported")
@@ -32,6 +33,10 @@ type Pod struct {
 	Identity string
 	Node     string
 	State    PodState
+	// ActivePorts is the routing annotation's port list as Discover read it. ActivePortsSet is false
+	// when the annotation was absent or could not be parsed.
+	ActivePorts    []int
+	ActivePortsSet bool
 }
 
 type PodState string

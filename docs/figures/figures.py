@@ -252,7 +252,13 @@ def architecture():
     s.arrow([(800, 299), (890, 299)], C["grey"], "Pods", (845, 291))
     s.arrow([(788, 465), (890, 465)], C["green"], "HTTP", (840, 457))
     s.arrow([(800, 650), (890, 650)], C["grey"], "export", (845, 642))
-    s.arrow([(1030, 530), (1030, 500)], C["purple"], "routes on native health", (1042, 520), anchor="start")
+    s.arrow(
+        [(1030, 530), (1030, 500)],
+        C["purple"],
+        ["routes on native health", "and active ports"],
+        (1042, 506),
+        anchor="start",
+    )
     s.legend(
         760,
         [
@@ -313,6 +319,12 @@ def step():
                 "4  restore capacity, only when serving below full",
                 [
                     ("msg", "c", "w", "Reset(Pods), ResetAll or Release", False),
+                ],
+            ),
+            (
+                "5  open the admitted ports to the router",
+                [
+                    ("msg", "c", "w", "SetActivePorts(pod, ports)", False),
                 ],
             ),
         ],

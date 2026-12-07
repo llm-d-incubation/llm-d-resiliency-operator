@@ -36,7 +36,8 @@ is going. No I/O, no clock, no globals: the same input gives the same answer on 
 | Driver → engine runtime | engine-specific, usually HTTP | inside the calls above | |
 
 The engine never talks to the workload or to Kubernetes, and knows nothing about phases or deadlines. The
-traffic router reads the engine's own health directly, not through this plugin.
+traffic router reads the engine's own health directly. IRO writes the admitted members' ports to the routing
+annotation; see [routing](../routing.md).
 
 ## Members
 
@@ -46,7 +47,8 @@ runs on.
 | Field | Means | The driver must |
 |---|---|---|
 | `Name` | the engine's name for it, unique within its Pod, such as `m3` | |
-| `Serving` | the router may send it traffic: the engine's own health | report what the router uses, and never `Serving` for a candidate (checks [C1 and C5](../controller.md#safety-checks)) |
+| `Port` | the member's serving port on its Pod; 0 when unknown | report it for every member it can address |
+| `Serving` | the engine would serve requests: the engine's own health. Routing also needs the port to be active. | report what the router uses, and never `Serving` for a candidate (checks [C1 and C5](../controller.md#safety-checks)) |
 | `Terminal` | it will never serve again | never report it `Serving` again, only `Terminal` or `Unknown` (check C4) |
 | `Unknown` | the driver could not read it now. `Serving`, `Terminal` and `Joinable` are then false. | use it whenever it cannot read a member, never guess `Terminal`: only a process known to be gone may be removed (check C1) |
 | `Joinable` | for a candidate only: it can be admitted now | report it false while the Pod is not `Ready`, so a loading Pod is not a candidate yet |
@@ -57,8 +59,9 @@ controller admits exactly the members it saw.
 A member's ID is `Name@PodIdentity`, such as `m3@identity-d1`. The Pod's identity changes when the Pod is replaced or its
 engine restarts, so an ID names exactly one process in one Pod's life, and a replaced member gets a new ID.
 
-`Serving` is not "healthy". `Serving` is what the router sees. "Healthy" is the policy's `Healthy` plan, which
-may also use what the router does not see, such as a process that already exited.
+`Serving` is not "healthy". `Serving` is the engine's own health, one of the two routing signals; the other is
+the member's active port, written by IRO. "Healthy" is the policy's `Healthy` plan, which may also use what the
+router does not see, such as a process that already exited.
 
 **Lost members.** When a Pod is gone, `Terminating`, or has a new identity, the driver no longer sees the
 members that ran on it. Before it calls `Plan`, `Progress`, `Apply` or `Verify`, the controller adds each one to
@@ -287,6 +290,7 @@ type Member struct {
     Pod         PodRef
     PodIdentity string
     Name        string
+    Port        int    // the member's serving port on its Pod; 0 when unknown
     Serving     bool
     Terminal    bool
     Unknown     bool
