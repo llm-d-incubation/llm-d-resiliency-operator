@@ -50,9 +50,6 @@ func (options *Options) New() (engine.Engine, error) {
 	if options.RanksPerPod < 1 || options.Timeout <= 0 || !validPort(options.APIPort) || !validPort(options.StorePort) {
 		return nil, errors.New("invalid --vllm-* flags")
 	}
-	if options.ScaleUpSize != 0 && options.RanksPerPod != 1 {
-		return nil, errors.New("experimental FT scale-up requires one data parallel rank per Pod")
-	}
 	if options.ScaleUpSize != 0 && (options.ScaleUpSize < 2 ||
 		!validPort(options.LauncherPort) || !validPort(options.DPRPCPort)) {
 		return nil, errors.New("invalid vLLM scale-up size or ports")
@@ -104,7 +101,7 @@ type Engine struct {
 }
 
 func (eng *Engine) Capabilities() engine.Capabilities {
-	return engine.Capabilities{Grow: eng.options.ScaleUpSize > 0, RestoreSize: eng.options.ScaleUpSize}
+	return engine.Capabilities{Grow: eng.options.ScaleUpSize > 0, RestoreSize: eng.options.ScaleUpSize, Restart: eng.restarts()}
 }
 
 type rank struct {
@@ -157,6 +154,7 @@ func ranksOf(observation engine.Observation) ranks {
 
 func rankNumber(id engine.MemberID) (int, error) {
 	name, _, _ := strings.Cut(string(id), "@")
+	name, _, _ = strings.Cut(name, ".")
 	number, err := strconv.Atoi(strings.TrimPrefix(name, "dp"))
 	if err != nil || !strings.HasPrefix(name, "dp") {
 		return 0, fmt.Errorf("member %s is not a vLLM rank", id)

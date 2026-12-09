@@ -38,6 +38,7 @@ type Incident struct {
 	Pods             []workload.PodRef `json:"pods,omitempty"`
 	Nodes            []string          `json:"nodes,omitempty"`
 	Reconfigs        []ReconfigResult  `json:"reconfigs,omitempty"`
+	Restarted        []engine.MemberID `json:"restarted,omitempty"`
 	Outcome          Outcome           `json:"outcome,omitempty"`
 	Durations        Durations         `json:"durations"`
 }

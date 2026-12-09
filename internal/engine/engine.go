@@ -20,6 +20,8 @@ type Engine interface {
 type Capabilities struct {
 	Grow        bool
 	RestoreSize int
+	// Restart relaunches an excluded member inside its Pod while the Pod's other members keep serving.
+	Restart bool
 }
 
 type Driver interface {
@@ -27,6 +29,8 @@ type Driver interface {
 	Probe(ctx context.Context, observation Observation) error
 	Apply(ctx context.Context, observation Observation, reconfig Reconfig) ([]Acceptance, error)
 	Verify(ctx context.Context, observation Observation, members []MemberID) error
+	// Restart stops what is left of each member's process and leaves its place joinable under a new member ID.
+	Restart(ctx context.Context, observation Observation, members []MemberID) error
 }
 
 // Policy is pure: no I/O, no clock.

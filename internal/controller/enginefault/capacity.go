@@ -11,6 +11,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
 
@@ -27,12 +28,13 @@ func (fsm *controller) restore(ctx context.Context, next *Record, current *view,
 		}
 		return nil
 	}
-	if mode == RestoreResetPod && next.Incident != nil && next.Incident.TargetMembers > 0 {
-		for _, pod := range current.group.Pods {
-			if hasState(next, pod.Identity, Admitted) && hasState(next, pod.Identity, Excluded) {
-				fsm.closeIncident(next, Shrunk, now)
-				break
+	if inc := next.Incident; mode == RestoreResetPod && inc != nil && inc.TargetMembers > 0 {
+		// A Pod that still serves cannot be reset, so its failed members are restarted in place, once per incident.
+		if failed := stranded(next); len(failed) > 0 {
+			if fsm.eng.Capabilities().Restart && len(inc.Restarted) == 0 {
+				return fsm.restart(ctx, next, current, failed)
 			}
+			fsm.closeIncident(next, Shrunk, now)
 		}
 	}
 	var targets []workload.PodRef
@@ -63,6 +65,33 @@ func (fsm *controller) restore(ctx context.Context, next *Record, current *view,
 	}
 	fsm.remove(ctx, next, targets, true)
 	return nil
+}
+
+func (fsm *controller) restart(ctx context.Context, next *Record, current *view, ids []engine.MemberID) error {
+	if fsm.would(fmt.Sprintf("restart %v in place", ids)) {
+		return nil
+	}
+	next.Incident.Restarted = ids
+	// The engine gives a restarted process a new member ID, so the old IDs are not seen again.
+	for _, id := range ids {
+		delete(next.Members, id)
+	}
+	if err := fsm.save(ctx, next); err != nil {
+		return err
+	}
+	fsm.called(fsm.eng.Restart(ctx, current.obs, ids))
+	return nil
+}
+
+// stranded lists failed members in Pods that still hold admitted members.
+func stranded(next *Record) []engine.MemberID {
+	var ids []engine.MemberID
+	for _, id := range slices.Sorted(maps.Keys(next.Members)) {
+		if state := next.Members[id]; (state == Excluded || state == Rejected) && hasState(next, identityOf(id), Admitted) {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 func (fsm *controller) canReplace(next *Record) bool {

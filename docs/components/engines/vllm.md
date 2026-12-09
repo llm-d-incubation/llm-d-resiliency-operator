@@ -40,6 +40,7 @@ Rules that shape the driver:
 | Store host | when the reconfig removes the lowest alive rank: `dp_master_ip` of the lowest participant and `--vllm-store-port` plus its rank, so a second move inside one Pod does not reuse the port the previous host still holds. Ports from `--vllm-store-port` up to it plus the group size must be free. |
 | `Verify` | an 8-token completion on each member; the error names every rank that failed |
 | `Grow` | no: the fault tolerance API cannot add ranks |
+| `Restart` | with the [experimental scale-up launcher](https://github.com/llm-d-incubation/llm-d-resiliency-operator/tree/main/hack/e2e/ft-scale-up) and more than one rank per Pod: the launcher stops the rank's process group and moves its place to the next generation, which joins as `dp<rank>.<generation>`. While the launcher cannot be read, its ranks are left out of the observation, so admitted ranks count as unknown. |
 | Same reconfig sent twice | never: `Progress` never says `NotStarted`, so IRO never resends. A second send would not be ignored: a healthy rank records it as failed under the same `request_id`, and a rank that faulted again runs it again. |
 
 Probe and Verify use ordinary completion requests and count toward vLLM request and token metrics.

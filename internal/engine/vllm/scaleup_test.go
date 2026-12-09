@@ -228,18 +228,22 @@ func TestLauncherRequiresMatchingIdentity(t *testing.T) {
 	}
 }
 
-func TestScaleUpRequiresSupportedLayout(t *testing.T) {
+func TestScaleUpInSharedPodsRestartsInPlace(t *testing.T) {
 	t.Parallel()
 	opts := Options{
 		APIPort: 8000, StorePort: 29600, Timeout: time.Second, RanksPerPod: 2,
 		ScaleUpSize: 4, LauncherPort: 9256, DPRPCPort: 13345,
 	}
-	if _, err := opts.New(); err == nil {
-		t.Fatal("enabled experimental launcher for multiple ranks in one Pod")
+	if eng, err := opts.New(); err != nil || !eng.Capabilities().Restart {
+		t.Fatalf("multiple ranks in one Pod cannot restart in place: %v", err)
 	}
 	opts.ScaleUpSize = 0
-	if _, err := opts.New(); err != nil {
+	if eng, err := opts.New(); err != nil || eng.Capabilities().Restart {
 		t.Fatalf("disabled scale-up changed multi-rank setup: %v", err)
+	}
+	opts.ScaleUpSize, opts.RanksPerPod = 4, 1
+	if eng, err := opts.New(); err != nil || eng.Capabilities().Restart {
+		t.Fatalf("one rank per Pod replaces the Pod instead: %v", err)
 	}
 }
 
@@ -249,5 +253,18 @@ func TestExitedLauncherChildDoesNotProveTerminal(t *testing.T) {
 	target.mergeLauncher(launcherStatus{State: "dead", RequestID: "initial"})
 	if target.dead() || target.Reached || target.Standby {
 		t.Fatalf("unreachable engine reported terminal or joinable: %+v", target)
+	}
+}
+
+func TestObserveLeavesOutRanksWithoutTheirGeneration(t *testing.T) {
+	t.Parallel()
+	test := newFleet(t, 1, 2)
+	test.eng.options.ScaleUpSize = 2
+	if obs := test.observe(t); len(obs.Members) != 0 {
+		t.Fatalf("named ranks without reading their launcher: %+v", obs.Members)
+	}
+	test.eng.options.ScaleUpSize = 0
+	if obs := test.observe(t); len(obs.Members) != 2 {
+		t.Fatalf("members %+v", obs.Members)
 	}
 }

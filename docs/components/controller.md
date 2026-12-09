@@ -284,6 +284,12 @@ only while the group is `serving`; a fault comes first.
    serving with fewer members. The members are marked rejected, so the Pod is not tried again.
 4. Full capacity comes back with the next group: any reset, or a recreation by the workload.
 
+A Pod that still holds admitted members is never reset, so its failed members wait for the next group. With
+`reset-pod` and an engine that can `Restart`, the controller instead restarts those members in place, once per
+incident. It records them in `incident.restarted`, forgets their old IDs, saves, and then calls `Restart`. The
+restarted members come back as candidates and join through a grow. If the call fails, or a restarted member
+cannot join, the incident closes as `Shrunk` and the other members keep serving.
+
 | `--ft-capacity-restore` | The failed Pod | When it cannot come back |
 |---|---|---|
 | `reset-pod` (default) | reset once | the group serves with fewer members |

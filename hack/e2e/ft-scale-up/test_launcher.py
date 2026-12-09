@@ -28,12 +28,12 @@ class LauncherTest(unittest.TestCase):
         self.port = server.server_port
         self.request = {"pod_uid": "worker", "request_id": "grow", "master_ip": "127.0.0.1", "rpc_port": 13345}
 
-    def send(self, body=None, key="fixture-key"):
+    def send(self, body=None, key="fixture-key", path="/ranks/1"):
         data = json.dumps(body).encode() if body is not None else None
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
         try:
-            conn.request("GET" if data is None else "POST", "/ranks/1", data, headers)
+            conn.request("GET" if data is None else "POST", path, data, headers)
             with conn.getresponse() as response:
                 return response.status, response.read()
         finally:
@@ -61,3 +61,24 @@ class LauncherTest(unittest.TestCase):
             self.assertEqual(self.send(self.request)[0], 409)
             self.assertEqual(self.send(self.request)[0], 202)
             start.assert_called_once()
+
+    def test_restart_one_rank_in_place(self):
+        self.launcher.RANKS = {number: self.launcher.Rank(number) for number in (1, 2)}
+        restart = {"pod_uid": "worker", "generation": 0}
+        with (
+            patch.object(self.launcher.subprocess, "Popen") as start,
+            patch.object(self.launcher.os, "killpg") as kill,
+            patch("pathlib.Path.write_text"),
+        ):
+            start.return_value.poll.return_value = None
+            self.assertEqual(self.send(self.request)[0], 202)
+            self.assertEqual(self.send({**restart, "pod_uid": "old"}, path="/ranks/1/restart")[0], 409)
+            self.assertEqual(self.send(restart, path="/ranks/1/restart")[0], 200)
+            self.assertEqual(self.send(restart, path="/ranks/1/restart")[0], 200)
+            kill.assert_called_once()
+            status = json.loads(self.send()[1])
+            self.assertEqual((status["state"], status["request_id"], status["generation"]), ("standby", "", 1))
+            self.assertEqual(json.loads(self.send(path="/ranks/2")[1])["generation"], 0)
+            self.assertEqual(self.send({**self.request, "request_id": "regrow"})[0], 202)
+            self.assertEqual(start.call_count, 2)
+            self.assertEqual(self.send(path="/ranks/3")[0], 404)

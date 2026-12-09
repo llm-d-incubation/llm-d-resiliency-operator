@@ -40,6 +40,19 @@ Run IRO with `--enable-engine-ft --leader-elect --engine=vllm --workload=lws`, t
 separate repair
 deadline applies to the shrink. A whole-group recreation requires bootstrapping the new initial group again.
 
+## Several ranks in one Pod
+
+Set `RANKS_PER_POD` to the number of GPUs in each Pod and pass the same value to IRO as `--vllm-ranks-per-pod`.
+Rank `i` of the Pod runs on GPU `i` and port `8000 + i`, and the launcher serves every rank of its Pod at
+`/ranks/<rank>`. Bootstrap each rank with its own request, as above. `DP_SIZE` and `--vllm-ft-scale-up-size` are
+the total number of ranks.
+
+When one rank fails, IRO shrinks the group, then calls `POST /ranks/<rank>/restart` with the rank's generation.
+The launcher kills the rank's process group and waits in standby under the next generation, and IRO launches it
+again through scale-up. The restarted rank joins as `dp<rank>.<generation>`. The Pod and its other ranks keep
+running. To check it, kill one rank's GPU worker and confirm that `.last_incident.restarted` names that rank,
+that `.last_incident.outcome` is `Recovered` and that the other ranks kept their process start times.
+
 ## Check the recovery
 
 1. Confirm baseline inference on both ranks. Record worker and leader Pod UIDs and survivor process start times.

@@ -17,11 +17,12 @@ import (
 )
 
 type launcherStatus struct {
-	UID       string `json:"pod_uid"`
-	Rank      *int   `json:"rank"`
-	Size      int    `json:"size"`
-	RequestID string `json:"request_id"`
-	State     string `json:"state"`
+	UID        string `json:"pod_uid"`
+	Rank       *int   `json:"rank"`
+	Size       int    `json:"size"`
+	RequestID  string `json:"request_id"`
+	State      string `json:"state"`
+	Generation int    `json:"generation"`
 }
 
 func (eng *Engine) launcherAddress(r *rank) string {
@@ -49,6 +50,34 @@ func (r *rank) mergeLauncher(reply launcherStatus) {
 	case reply.State == "standby" && reply.RequestID == "" && !r.Reached:
 		r.Reached, r.Standby, r.Status = true, true, "standby"
 	}
+}
+
+// restarts is on when IRO can restart one rank of a Pod whose other ranks keep serving.
+func (eng *Engine) restarts() bool { return eng.options.ScaleUpSize > 0 && eng.options.RanksPerPod > 1 }
+
+// Restart asks each rank's launcher to stop the old process and wait in standby under the next generation. The launcher
+// ignores a restart for a generation it has already left, so a repeated call does nothing.
+func (eng *Engine) Restart(ctx context.Context, observation engine.Observation, members []engine.MemberID) error {
+	found := ranksOf(observation)
+	var errs []error
+	for _, id := range members {
+		r := found[id]
+		if r == nil {
+			errs = append(errs, fmt.Errorf("restart %s: not observed", id))
+			continue
+		}
+		callCtx, cancel := context.WithTimeout(ctx, eng.options.Timeout)
+		payload := map[string]any{"pod_uid": r.PodUID, "generation": r.launcher.Generation}
+		_, code, err := eng.call(callCtx, http.MethodPost, eng.launcherAddress(r), fmt.Sprintf("/ranks/%d/restart", r.Rank), payload)
+		cancel()
+		if err == nil && code != http.StatusOK {
+			err = fmt.Errorf("HTTP %d, want 200", code)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("restart %s: %w", id, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 func (eng *Engine) growPlan(

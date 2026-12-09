@@ -21,39 +21,51 @@ import (
 )
 
 func (eng *Engine) Observe(ctx context.Context, pods []workload.Pod) engine.Observation {
-	observation := engine.Observation{}
-	found := ranks{}
+	type place struct {
+		pod *workload.Pod
+		r   *rank
+	}
+	var places []place
 	for index := range pods {
 		pod := &pods[index]
 		if pod.State == workload.PodTerminating || pod.IP == "" {
 			continue
 		}
 		for local := range eng.options.RanksPerPod {
-			number := pod.Index*eng.options.RanksPerPod + local
-			member := engine.Member{
-				Pod: workload.PodRef{Name: pod.Name, UID: pod.UID}, PodIdentity: pod.Identity, Name: fmt.Sprintf("dp%d", number),
-			}
-			observation.Members = append(observation.Members, member)
-			found[member.ID()] = &rank{
-				Rank: number, PodIP: pod.IP, Address: net.JoinHostPort(pod.IP, strconv.Itoa(eng.options.APIPort+local)),
-				PodUID: pod.UID,
-			}
+			places = append(places, place{pod, &rank{
+				Rank: pod.Index*eng.options.RanksPerPod + local, PodIP: pod.IP, PodUID: pod.UID,
+				Address: net.JoinHostPort(pod.IP, strconv.Itoa(eng.options.APIPort+local)),
+			}})
 		}
 	}
 	var wg sync.WaitGroup
-	for _, r := range found {
-		wg.Go(func() { eng.read(ctx, r) })
+	for _, at := range places {
+		wg.Go(func() { eng.read(ctx, at.r) })
 		if eng.options.ScaleUpSize > 0 {
-			wg.Go(func() { r.launcher = eng.readLauncher(ctx, r) })
+			wg.Go(func() { at.r.launcher = eng.readLauncher(ctx, at.r) })
 		}
 	}
 	wg.Wait()
-	for index := range observation.Members {
-		member := &observation.Members[index]
-		r := found[member.ID()]
+	observation, found := engine.Observation{}, ranks{}
+	for _, at := range places {
+		r := at.r
+		// The launcher's restart count is part of the member ID. Without it the rank is left out, and IRO treats
+		// an admitted rank it cannot see as unknown.
+		if eng.restarts() && r.launcher.State == "" {
+			continue
+		}
+		name := fmt.Sprintf("dp%d", r.Rank)
+		if r.launcher.Generation > 0 {
+			name += fmt.Sprintf(".%d", r.launcher.Generation)
+		}
+		member := engine.Member{
+			Pod: workload.PodRef{Name: at.pod.Name, UID: at.pod.UID}, PodIdentity: at.pod.Identity, Name: name,
+		}
 		r.mergeLauncher(r.launcher)
 		member.Serving, member.Terminal, member.Unknown, member.Detail = r.serving(), r.dead(), !r.Reached, r.detail()
 		member.Joinable = r.Standby
+		observation.Members = append(observation.Members, member)
+		found[member.ID()] = r
 	}
 	observation.Engine = found
 	return observation

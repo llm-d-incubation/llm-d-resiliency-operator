@@ -1,6 +1,6 @@
 # Copyright 2026 The llm-d Authors.
 # SPDX-License-Identifier: Apache-2.0
-"""Launch one externally managed vLLM rank per experiment Pod."""
+"""Launch the externally managed vLLM ranks of one experiment Pod and restart one of them in place."""
 
 import hmac
 import ipaddress
@@ -14,23 +14,34 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 UID = os.environ["POD_UID"]
-RANK = int(os.environ["LWS_WORKER_INDEX"])
+PER_POD = int(os.environ.get("RANKS_PER_POD", "1"))
+FIRST = int(os.environ["LWS_WORKER_INDEX"]) * PER_POD
 SIZE = int(os.environ["DP_SIZE"])
 KEY = Path("/auth/token").read_text().strip()
 LISTEN_ADDRESS = "0.0.0.0"  # noqa: S104  # The Pod serves peers and the loopback bootstrap.
 if not KEY:
     raise ValueError("launcher requires a nonempty API key")
-LOCK = threading.Lock()
-PROCESS = None
-REQUEST = None
 
 
-def launch(request):
-    global PROCESS, REQUEST
+class Rank:
+    """One rank. A restart moves it to the next generation, which IRO admits as a new member."""
+
+    def __init__(self, number):
+        self.number = number
+        self.lock = threading.Lock()
+        self.process = None
+        self.request = None
+        self.generation = 0
+
+
+RANKS = {FIRST + local: Rank(FIRST + local) for local in range(PER_POD)}
+
+
+def launch(rank, request):
     if request["pod_uid"] != UID:
         raise ValueError("wrong Pod UID")
-    if REQUEST is not None:
-        if request == REQUEST:
+    if rank.request is not None:
+        if request == rank.request:
             return
         raise ValueError("rank already launched")
     if not isinstance(request["request_id"], str) or not request["request_id"]:
@@ -39,6 +50,9 @@ def launch(request):
         raise ValueError("invalid launch request")
     master = str(ipaddress.ip_address(request["master_ip"]))
     env = {**os.environ, "VLLM_API_KEY": KEY}
+    local = rank.number - FIRST
+    if PER_POD > 1:
+        env["CUDA_VISIBLE_DEVICES"] = str(local)
     if not request.get("initial", False):
         env["VLLM_ELASTIC_EP_SCALE_UP_LAUNCH"] = "1"
     command = [
@@ -54,13 +68,13 @@ def launch(request):
         "--host",
         LISTEN_ADDRESS,
         "--port",
-        "8000",
+        str(8000 + local),
         "--data-parallel-size",
         str(SIZE),
         "--data-parallel-size-local",
         "1",
         "--data-parallel-rank",
-        str(RANK),
+        str(rank.number),
         "--data-parallel-external-lb",
         "--data-parallel-address",
         master,
@@ -97,34 +111,70 @@ def launch(request):
         "--kv-cache-memory-bytes",
         "536870912",
     ]
-    PROCESS = subprocess.Popen(command, env=env, start_new_session=True)
-    REQUEST = request
-    Path("/work/vllm.pid").write_text(str(PROCESS.pid))
+    rank.process = subprocess.Popen(command, env=env, start_new_session=True)
+    rank.request = request
+    Path(f"/work/vllm-{rank.number}.pid").write_text(str(rank.process.pid))
+
+
+def kill(process, signum=signal.SIGKILL):
+    try:
+        os.killpg(process.pid, signum)
+        process.wait(timeout=10)
+    except ProcessLookupError:
+        pass
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+
+
+def restart(rank, request):
+    """Stop the rank's whole process group and wait in standby. A generation already left is ignored."""
+    if request["pod_uid"] != UID:
+        raise ValueError("wrong Pod UID")
+    if type(request["generation"]) is not int:
+        raise ValueError("invalid generation")
+    if request["generation"] != rank.generation:
+        return
+    if rank.process is not None:
+        kill(rank.process)
+    rank.process, rank.request = None, None
+    rank.generation += 1
 
 
 class Handler(BaseHTTPRequestHandler):
     def authorized(self):
-        if self.path != f"/ranks/{RANK}":
+        """Return the rank and action the path names, or None after an error reply."""
+        parts = self.path.split("/")
+        number = parts[2] if len(parts) in (3, 4) and parts[1] == "ranks" else ""
+        rank = None
+        if number.isascii() and number.isdigit() and parts[3:] in ([], ["restart"]):
+            rank = RANKS.get(int(number))
+        if rank is None:
             self.send_error(404)
-            return False
+            return None
         if not hmac.compare_digest(self.headers.get("Authorization", ""), f"Bearer {KEY}"):
             self.send_error(401)
-            return False
-        return True
+            return None
+        return rank, "restart" if len(parts) == 4 else "launch"
 
     def do_GET(self):
-        if not self.authorized():
+        target = self.authorized()
+        if target is None or target[1] != "launch":
+            if target is not None:
+                self.send_error(405)
             return
-        with LOCK:
-            state = "standby" if PROCESS is None else "started"
-            if PROCESS is not None and PROCESS.poll() is not None:
+        rank = target[0]
+        with rank.lock:
+            state = "standby" if rank.process is None else "started"
+            if rank.process is not None and rank.process.poll() is not None:
                 state = "dead"
             data = {
                 "pod_uid": UID,
-                "rank": RANK,
+                "rank": rank.number,
                 "size": SIZE,
                 "state": state,
-                "request_id": REQUEST["request_id"] if REQUEST else "",
+                "request_id": rank.request["request_id"] if rank.request else "",
+                "generation": rank.generation,
             }
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
@@ -132,8 +182,10 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(json.dumps(data).encode())
 
     def do_POST(self):
-        if not self.authorized():
+        target = self.authorized()
+        if target is None:
             return
+        rank, action = target
         try:
             length = int(self.headers["Content-Length"])
             if not 0 < length <= 2048:
@@ -143,25 +195,19 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("expected a launch object")
             if request.get("initial") and self.client_address[0] != "127.0.0.1":
                 raise ValueError("initial launch requires loopback")
-            with LOCK:
-                launch(request)
+            with rank.lock:
+                (restart if action == "restart" else launch)(rank, request)
         except (ValueError, KeyError, TypeError, OSError) as exc:
             self.send_error(409, str(exc))
             return
-        self.send_response(202)
+        self.send_response(200 if action == "restart" else 202)
         self.end_headers()
 
 
 def stop(signum, _frame):
-    if PROCESS is not None:
-        try:
-            os.killpg(PROCESS.pid, signum)
-            PROCESS.wait(timeout=10)
-        except ProcessLookupError:
-            pass
-        except subprocess.TimeoutExpired:
-            os.killpg(PROCESS.pid, signal.SIGKILL)
-            PROCESS.wait()
+    for rank in RANKS.values():
+        if rank.process is not None:
+            kill(rank.process, signum)
     sys.exit(0)
 
 
