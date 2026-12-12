@@ -30,6 +30,7 @@ is going. No I/O, no clock, no globals: the same input gives the same answer on 
 | | `Probe` | once, when a fault starts | whether the engine still answers |
 | | `Apply` | to send a reconfig | which members accepted it |
 | | `Verify` | after a reconfig succeeds | whether those members can generate |
+| | `Restart` | once per incident, for failed members in a Pod that still serves | whether their places are joinable again |
 | Controller → policy | `Plan` | every poll, with no reconfig in flight | what should happen now |
 | | `Progress` | every poll, with a reconfig in flight | how the reconfig is going |
 | Controller | `Capabilities` | once | what the engine can do at all |
@@ -250,6 +251,10 @@ engine could not take its members back. With the default `--ft-capacity-restore`
 fewer members; with `reset-all`, IRO resets the whole group. Shrinking needs no capability: a policy that cannot
 shrink never plans `Remove`.
 
+An engine with `Restart` can bring a failed member back without its Pod. `Restart` stops what is left of the
+member's process and leaves its place joinable under a new member ID, so the old ID, which stays excluded, is
+never seen again. The new member then joins through an ordinary grow.
+
 ## API reference
 
 ### Interface
@@ -266,6 +271,7 @@ type Driver interface {
     Probe(ctx context.Context, observation Observation) error
     Apply(ctx context.Context, observation Observation, reconfig Reconfig) ([]Acceptance, error)
     Verify(ctx context.Context, observation Observation, members []MemberID) error
+    Restart(ctx context.Context, observation Observation, members []MemberID) error
 }
 
 type Policy interface {
@@ -280,7 +286,8 @@ type Policy interface {
 
 ```go
 type Capabilities struct {
-    Grow bool // can admit new members into a running group
+    Grow    bool // can admit new members into a running group
+    Restart bool // can restart one member of a Pod whose other members keep serving
 }
 
 type Member struct {

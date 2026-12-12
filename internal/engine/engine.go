@@ -6,6 +6,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
@@ -17,7 +18,10 @@ type Engine interface {
 }
 
 type Capabilities struct {
-	Grow bool
+	Grow        bool
+	RestoreSize int
+	// Restart relaunches an excluded member inside its Pod while the Pod's other members keep serving.
+	Restart bool
 }
 
 type Driver interface {
@@ -25,6 +29,8 @@ type Driver interface {
 	Probe(ctx context.Context, observation Observation) error
 	Apply(ctx context.Context, observation Observation, reconfig Reconfig) ([]Acceptance, error)
 	Verify(ctx context.Context, observation Observation, members []MemberID) error
+	// Restart stops what is left of each member's process and leaves its place joinable under a new member ID.
+	Restart(ctx context.Context, observation Observation, members []MemberID) error
 }
 
 // Policy is pure: no I/O, no clock.
@@ -92,11 +98,15 @@ type Progress struct {
 type ProgressState string
 
 const (
-	NotStarted ProgressState = "NotStarted"
-	Running    ProgressState = "Running"
-	Succeeded  ProgressState = "Succeeded"
-	Failed     ProgressState = "Failed"
+	NotStarted      ProgressState = "NotStarted"
+	Running         ProgressState = "Running"
+	DispatchPending ProgressState = "DispatchPending"
+	Succeeded       ProgressState = "Succeeded"
+	Failed          ProgressState = "Failed"
 )
+
+// ErrDispatchPending leaves a resumable request in flight after an uncertain delivery.
+var ErrDispatchPending = errors.New("dispatch pending")
 
 type FailureScope string
 
