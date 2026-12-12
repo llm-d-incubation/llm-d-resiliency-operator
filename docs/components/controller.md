@@ -74,9 +74,9 @@ This example assumes an engine that can grow and the default `reset-pod` capacit
 | Poll | Discover | Observe | Policy says | Controller does | Phase, reconfig |
 |---|---|---|---|---|---|
 | 1 | 4 Pods `Ready` | all `Serving` | `Plan`: Healthy | nothing | serving |
-| 2 | same | `m3` Terminal, `m0`-`m2` paused | `Plan`: Change, remove `m3@identity-d1` | enters `recovering`, saves, calls `Probe` once | recovering |
+| 2 | same | `m3` Terminal, `m0`-`m2` healthy or paused | `Plan`: Change, remove `m3@identity-d1` | enters `recovering`, saves, calls `Probe` once | recovering |
 | 3 | same | same | same | waits: under 2 polls in `recovering` | recovering |
-| 4 | same | same | same | checks the plan, saves reconfig `iro-ft-7c1e`, `Apply`, saves acceptances | recovering, reconfig in flight |
+| 4 | same | same | same | checks the plan, saves reconfig `iro-ft-7c1e`, `Apply` (a driver may stage it), saves acceptances | recovering, reconfig in flight |
 | 5 | same | survivors rebuilding | `Progress`: Running | waits, under the apply deadline | recovering, reconfig in flight |
 | 6 | same | `m0`-`m2` healthy | `Progress`: Succeeded | marks `m3@identity-d1` excluded, clears the reconfig, saves, `Verify(m0, m1, m2)` | serving |
 | 7 | same | same | `Plan`: Healthy | `pod-3` holds only excluded members: marks it `Removing`, saves, `Reset([pod-3 (UID d1)])` | serving |
@@ -96,7 +96,7 @@ it picks up a recovery where the last leader stopped.
 |---|---|
 | nothing (IRO's first run, or the record was deleted) | starts over in `starting`. A group that serves is admitted again, not reset. |
 | a phase, no reconfig in flight | continues in that phase. Its deadlines restart. |
-| a reconfig in flight | follows its `Progress`. It sends the same reconfig again only if no acceptance was saved and `Progress` says `NotStarted` (see [sending a reconfig](#sending-a-reconfig)). |
+| a reconfig in flight | follows its `Progress`. It sends the same reconfig again when no acceptance was saved and `Progress` says `NotStarted`, or when `Progress` says `Succeeded` from the observation but no acceptance was saved (see [sending a reconfig](#sending-a-reconfig)). |
 | `Verifying` members | continues the check |
 | something it cannot read, or a phase it does not know | an unreadable record: logs it and tries again next poll. An unknown phase: starts over. |
 

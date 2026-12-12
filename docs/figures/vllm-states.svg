@@ -12,10 +12,10 @@
 <text x="530.0" y="334.0" font-size="17" fill="#d93025" text-anchor="middle" font-weight="700" xml:space="preserve">dead</text>
 <path d="M 280.0 140.0 L 420.0 140.0" fill="none" stroke="#f29900" stroke-width="1.8"/>
 <polygon points="420.0,140.0 410.8,143.9 410.8,136.1" fill="#f29900"/>
-<text x="350.0" y="130.0" font-size="12" fill="#f29900" text-anchor="middle" xml:space="preserve">fault in the busy loop</text>
+<text x="350.0" y="130.0" font-size="12" fill="#f29900" text-anchor="middle" xml:space="preserve">fault in the busy loop, or pause</text>
 <path d="M 640.0 140.0 L 780.0 140.0" fill="none" stroke="#f29900" stroke-width="1.8"/>
 <polygon points="780.0,140.0 770.8,143.9 770.8,136.1" fill="#f29900"/>
-<text x="710.0" y="130.0" font-size="12" fill="#f29900" text-anchor="middle" xml:space="preserve">peers&#x27; mask known</text>
+<text x="710.0" y="130.0" font-size="12" fill="#f29900" text-anchor="middle" xml:space="preserve">peers&#x27; mask known, or pause completes</text>
 <path d="M 890.0 120.0 L 890.0 84.0 L 170.0 84.0 L 170.0 120.0" fill="none" stroke="#1e8e3e" stroke-width="1.8"/>
 <polygon points="170.0,120.0 166.1,110.8 173.9,110.8" fill="#1e8e3e"/>
 <text x="530.0" y="76.0" font-size="12" fill="#1e8e3e" text-anchor="middle" xml:space="preserve">retry or scale_down succeeded</text>

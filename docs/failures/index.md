@@ -22,11 +22,11 @@ A fault always comes first: capacity work waits until the group serves again.
 
 | Failure | IRO sees | Ends with |
 |---|---|---|
-| [A member dies](member-dies.md) | the engine reports the member terminal; the others pause | serving with fewer members; full again if the engine can grow |
+| [A member dies](member-dies.md) | the engine reports the member terminal; the survivors may still report healthy | serving with fewer members; full again if the engine can grow |
 | [Several members die at once](several-members-die.md) | several members terminal at once | serving with fewer members; full again if the engine can grow |
 | [Another member dies after a shrink](another-member-dies.md) | a new terminal member while others are already excluded | serving with fewer members; full again if the engine can grow |
 | [A transient fault](transient-fault.md) | every member paused, none terminal | the same members, serving |
-| [A member hangs](member-hangs.md) | members stop making progress, none terminal; the policy says `Wait` | a new group |
+| [A member hangs](member-hangs.md) | some members report unhealthy while a stuck member still reports healthy | the same members, serving |
 | [A member cannot be read](member-unreadable.md) | an unknown member next to readable ones | a new group |
 
 ### Pods

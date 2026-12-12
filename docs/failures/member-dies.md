@@ -6,15 +6,15 @@ Getting back to full needs an engine that can [grow](../components/engines/index
 cannot, the group keeps serving with fewer members until the next group, or IRO resets the group with
 `--ft-capacity-restore=reset-all`.
 
-- **IRO sees:** the engine reports the member terminal; the others pause
-- **IRO does:** removes it in one reconfig, verifies the survivors, then restores capacity according to the
-  configured policy
+- **IRO sees:** the engine reports the member terminal; the survivors may still report healthy
+- **IRO does:** pauses the healthy survivors, removes it in one reconfig, verifies the survivors, then restores
+  capacity according to the configured policy
 - **Ends with:** full again without a restart if the engine can grow; otherwise serving with fewer members
 - **Rules:** [only members the engine reports dead are removed (C1)](../components/controller.md#safety-checks), [a Pod
   is reset only after all its members are removed (C8)](../components/controller.md#safety-checks), [restoring
   capacity](../components/controller.md#getting-back-to-full)
 
-![One member dies and the group goes 4, 3, 4 while serving](../figures/recovery-timeline.svg)
+![One member dies; the group pauses, then goes 4, 3, 4](../figures/recovery-timeline.svg)
 
 ![The same recovery as calls between the controller and its plugins](../figures/recovery-sequence.svg)
 
@@ -22,9 +22,9 @@ cannot, the group keeps serving with fewer members until the next group, or IRO 
 
 ## How it works
 
-1. **Remove the dead member.** The driver reports `m3` Terminal. The policy proposes `Remove`, the reconfig
-   runs, and `Progress` reports `Succeeded`. Only then does the controller record `m3@identity-d1` as excluded and
-   verify the survivors.
+1. **Remove the dead member.** The driver reports `m3` Terminal. The policy proposes `Remove`; the driver
+   pauses any healthy survivors, then the reconfig runs, and `Progress` reports `Succeeded`. Only then does the
+   controller record `m3@identity-d1` as excluded and verify the survivors.
 2. **Reset the failed Pod when the engine can grow.** Under `reset-pod`, each member names its Pod, so the
    controller knows `pod-3` holds only excluded members. It calls `Reset` when the engine supports growth.
    The rest of the group keeps serving. There is no deadline; scheduling and model loading take as long as they take.

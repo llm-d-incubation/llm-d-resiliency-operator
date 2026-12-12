@@ -17,6 +17,11 @@ func (fsm *controller) watch(ctx context.Context, next *Record, current *view, n
 	progress := fsm.eng.Progress(current.obs, reconfig)
 	switch progress.State {
 	case engine.Succeeded:
+		// The observation says every participant serves, but this leader has no record that the
+		// instruction was accepted. Send the reconfig again rather than recording an unsent change.
+		if len(next.Acceptances) == 0 {
+			return fsm.resend(ctx, next, current, &progress, now)
+		}
 		for _, id := range reconfig.Remove {
 			next.Members[id] = Excluded
 		}

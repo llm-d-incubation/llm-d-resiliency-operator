@@ -159,32 +159,47 @@ func checkExampleCall(t *testing.T, test *fleet, obs *engine.Observation, admitt
 			t.Errorf("displayed Plan %q, driver policy returned %s: %s", call.Out, plan.Kind, plan.Reason)
 		}
 	case strings.HasPrefix(call.Call, "Apply"):
-		request := call.Requests[0]
-		targets, payload, ok := strings.Cut(request.In, "; ")
-		if !ok {
-			t.Fatal("apply request has no payload")
+		plan := test.eng.Plan(*obs, admitted, nil)
+		*reconfig = engine.Reconfig{
+			Participants: slices.Clone(plan.Participants), Remove: slices.Clone(plan.Remove),
 		}
-		var instruction struct {
-			ID     string `json:"request_id"`
-			Params struct {
-				Removed []int `json:"removed_dp_ranks"`
+		for _, request := range call.Requests {
+			targets, payload, ok := strings.Cut(request.In, "; ")
+			if !ok {
+				t.Fatal("apply request has no payload")
 			}
-		}
-		if err := json.Unmarshal([]byte(payload), &instruction); err != nil {
-			t.Fatal(err)
-		}
-		*reconfig = engine.Reconfig{ID: instruction.ID}
-		for _, target := range strings.Split(strings.TrimPrefix(targets, "to "), ", ") {
-			for index, id := range four {
-				if target == fmt.Sprintf("dp%d", index) {
-					reconfig.Participants = append(reconfig.Participants, id)
+			var instruction struct {
+				ID          string `json:"request_id"`
+				Instruction string `json:"instruction"`
+				Params      struct {
+					Removed []int `json:"removed_dp_ranks"`
+				} `json:"params"`
+			}
+			if err := json.Unmarshal([]byte(payload), &instruction); err != nil {
+				t.Fatal(err)
+			}
+			if reconfig.ID == "" {
+				reconfig.ID = instruction.ID
+			}
+			if instruction.Instruction == "" || instruction.Instruction == "pause" {
+				continue
+			}
+			reconfig.Participants = nil
+			for _, target := range strings.Split(strings.TrimPrefix(targets, "to "), ", ") {
+				for index, id := range four {
+					if target == fmt.Sprintf("dp%d", index) {
+						reconfig.Participants = append(reconfig.Participants, id)
+					}
 				}
 			}
+			reconfig.Remove = nil
+			for _, index := range instruction.Params.Removed {
+				reconfig.Remove = append(reconfig.Remove, four[index])
+			}
 		}
-		for _, index := range instruction.Params.Removed {
-			reconfig.Remove = append(reconfig.Remove, four[index])
+		if reconfig.ID == "" {
+			reconfig.ID = "example"
 		}
-		plan := test.eng.Plan(*obs, admitted, nil)
 		if !slices.Equal(plan.Participants, reconfig.Participants) || !slices.Equal(plan.Remove, reconfig.Remove) {
 			t.Errorf("displayed reconfig %+v differs from policy plan %+v", reconfig, plan)
 		}

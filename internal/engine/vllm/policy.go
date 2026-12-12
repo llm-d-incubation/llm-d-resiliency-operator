@@ -5,7 +5,6 @@ package vllm
 
 import (
 	"fmt"
-	"slices"
 	"strings"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
@@ -39,13 +38,6 @@ func (*Engine) Plan(observation engine.Observation, admitted, _ []engine.MemberI
 		return engine.Plan{Kind: engine.Unrecoverable, Reason: "no rank survives: " + list(dead)}
 	case len(waiting) > 0:
 		return engine.Plan{Kind: engine.Wait, Reason: "waiting for " + describe(members, waiting)}
-	case len(healthy) > 0:
-		faulted := slices.DeleteFunc(slices.Concat(dead, survivors), func(id engine.MemberID) bool {
-			return slices.Contains(healthy, id)
-		})
-		return engine.Plan{
-			Kind: engine.Wait, Reason: describe(members, faulted) + "; waiting for " + list(healthy) + " to detect it",
-		}
 	case len(dead) > 0:
 		return engine.Plan{
 			Kind: engine.Change, Participants: survivors, Remove: dead, Reason: "remove dead " + describe(members, dead),
@@ -58,30 +50,81 @@ func (*Engine) Plan(observation engine.Observation, admitted, _ []engine.MemberI
 func (*Engine) Progress(observation engine.Observation, reconfig engine.Reconfig) engine.Progress {
 	members := membersOf(observation)
 	found := ranksOf(observation)
-	done := 0
+	inFlight := false
 	for _, id := range reconfig.Participants {
-		member, r := members[id], found[id]
+		rank := found[id]
+		if rank != nil && rank.Reached && (rank.FTState == "recovering" || rank.RequestID == reconfig.ID) {
+			inFlight = true
+			break
+		}
+	}
+	done := 0
+	allUnhealthy := len(reconfig.Participants) > 0
+	for _, id := range reconfig.Participants {
+		member, rank := members[id], found[id]
 		switch {
 		case member != nil && member.Terminal:
 			return failed(fmt.Sprintf("%s died during the reconfig: %s", id, member.Detail))
-		case member == nil || r == nil || !r.Reached:
-		case r.RequestID == "" && (r.Status == "unhealthy" || r.Status == "diagnosing"):
-			// The status keeps the reconfig's request ID only until the engine reports a new state, so a
-			// fault without it came after the reconfig ended, or the reconfig never arrived.
-			return failed(fmt.Sprintf("%s is faulted without a reconfig ID: it faulted again after the reconfig, "+
-				"or never got it: %s", id, member.Detail))
-		case r.FTState == "failed" && r.RequestID == reconfig.ID:
-			return failed(fmt.Sprintf("%s failed the reconfig: %s", id, r.FTError))
-		case r.FTState == "recovering" && r.RequestID != reconfig.ID:
-			return failed(fmt.Sprintf("%s runs request %s instead", id, r.RequestID))
-		case member.Serving:
+		case member == nil || rank == nil || !rank.Reached:
+			allUnhealthy = false
+			continue
+		}
+		if inFlight {
+			switch {
+			case rank.RequestID == "" && (rank.Status == "unhealthy" || rank.Status == "diagnosing"):
+				// The status keeps the reconfig's request ID only until the engine reports a new state, so a
+				// fault without it came after the reconfig ended, or the reconfig never arrived.
+				return failed(fmt.Sprintf("%s is faulted without a reconfig ID: it faulted again after the reconfig, "+
+					"or never got it: %s", id, member.Detail))
+			case rank.FTState == "failed" && rank.RequestID == reconfig.ID:
+				return failed(fmt.Sprintf("%s failed the reconfig: %s", id, rank.FTError))
+			case rank.FTState == "recovering" && rank.RequestID != reconfig.ID:
+				return failed(fmt.Sprintf("%s runs request %s instead", id, rank.RequestID))
+			}
+		}
+		if member.Serving {
 			done++
+		}
+		if rank.Status != "unhealthy" {
+			allUnhealthy = false
 		}
 	}
 	if done == len(reconfig.Participants) {
 		return engine.Progress{State: engine.Succeeded, Reason: fmt.Sprintf("%d ranks healthy", done)}
 	}
+	if !inFlight && !anyUnread(found, reconfig.Participants) {
+		switch {
+		case !allUnhealthy:
+			return engine.Progress{State: engine.NotStarted, Reason: "the pause is incomplete; apply the change"}
+		case pausedFault(found, reconfig.Participants):
+			return engine.Progress{
+				State:  engine.NotStarted,
+				Reason: fmt.Sprintf("%d ranks are unhealthy; apply the change", len(reconfig.Participants)),
+			}
+		default:
+			return failed(fmt.Sprintf("%d ranks are unhealthy without a reconfig ID: they faulted again after the reconfig, "+
+				"or never got it", len(reconfig.Participants)))
+		}
+	}
 	return engine.Progress{State: engine.Running, Reason: fmt.Sprintf("%d of %d ranks healthy", done, len(reconfig.Participants))}
+}
+
+func anyUnread(found ranks, participants []engine.MemberID) bool {
+	for _, id := range participants {
+		if rank := found[id]; rank == nil || !rank.Reached {
+			return true
+		}
+	}
+	return false
+}
+
+func pausedFault(found ranks, participants []engine.MemberID) bool {
+	for _, id := range participants {
+		if r := found[id]; r != nil && r.FaultInfo == "FaultTolerancePause" {
+			return true
+		}
+	}
+	return false
 }
 
 func failed(reason string) engine.Progress {
