@@ -49,10 +49,11 @@ type view struct {
 	read       int
 }
 
+//nolint:gocritic // Each controller owns its configuration snapshot.
 func New(ctx context.Context, wl workload.Workload, eng engine.Engine, store journal.Journal,
 	recorder Recorder, config Config,
 ) (Controller, error) {
-	fsm, err := load(ctx, wl, eng, store, recorder, config, time.Now)
+	fsm, err := load(ctx, wl, eng, store, recorder, &config, time.Now)
 	if err != nil {
 		return nil, err
 	}
@@ -60,7 +61,7 @@ func New(ctx context.Context, wl workload.Workload, eng engine.Engine, store jou
 }
 
 func load(ctx context.Context, wl workload.Workload, eng engine.Engine, store journal.Journal,
-	recorder Recorder, config Config, now func() time.Time,
+	recorder Recorder, config *Config, now func() time.Time,
 ) (*controller, error) {
 	data, version, err := store.Load(ctx)
 	if err != nil {
@@ -83,7 +84,7 @@ func load(ctx context.Context, wl workload.Workload, eng engine.Engine, store jo
 		saved = nil
 	}
 	return &controller{
-		wl: wl, eng: eng, store: store, recorder: recorder, config: config, now: now, saved: saved, version: version,
+		wl: wl, eng: eng, store: store, recorder: recorder, config: *config, now: now, saved: saved, version: version,
 		waited: true,
 	}, nil
 }
@@ -244,7 +245,7 @@ func (fsm *controller) waitForWorkload(ctx context.Context, next *Record, group 
 		if next.Phase == Recovering {
 			next.Since = now
 		}
-		if next.Reconfig != nil {
+		if next.Reconfig != nil && len(next.Reconfig.Add) == 0 {
 			next.ReconfigSince = now
 		}
 		if err := fsm.save(ctx, next); err != nil {
@@ -283,7 +284,10 @@ func (fsm *controller) startOver(next *Record, reason string, now time.Time) {
 		fsm.finishReconfig(next, &engine.Progress{State: engine.Running, Reason: reason}, now)
 	}
 	fsm.closeIncident(next, Recreated, now)
-	*next = Record{Phase: Starting, Since: now, Reason: reason, RecreateStopped: next.RecreateStopped}
+	*next = Record{
+		Phase: Starting, Since: now, Reason: reason,
+		RecreateStopped: next.RecreateStopped, LastIncident: next.LastIncident,
+	}
 }
 
 func (fsm *controller) start(ctx context.Context, next *Record, group *workload.Group, now time.Time) error {
@@ -343,7 +347,13 @@ func (fsm *controller) comparePods(ctx context.Context, next *Record, group *wor
 		}
 	}
 	if len(owed) > 0 {
-		fsm.remove(ctx, next, owed, false)
+		if fsm.config.CapacityRestore == RestoreResetPod && !fsm.canReplace(next) {
+			for _, ref := range owed {
+				keep(next, ref.UID)
+			}
+		} else if fsm.config.CapacityRestore != RestoreResetAll {
+			fsm.remove(ctx, next, owed, false)
+		}
 	}
 	for index := range group.Pods {
 		pod := &group.Pods[index]
@@ -390,6 +400,9 @@ func (fsm *controller) connect(ctx context.Context, next *Record, group *workloa
 			current.obs.Members = append(current.obs.Members, lostMember(next, id))
 		case lost && next.Members[id] == Candidate:
 			next.Members[id] = Rejected
+			if next.Reconfig != nil && slices.Contains(next.Reconfig.Add, id) {
+				current.obs.Members = append(current.obs.Members, lostMember(next, id))
+			}
 		case !lost && next.Members[id] == Admitted:
 			current.obs.Members = append(current.obs.Members, unknownMember(next, id))
 		}
@@ -456,7 +469,8 @@ func violation(next *Record, current *view) string {
 		switch {
 		case state == Excluded && !member.Terminal:
 			return fmt.Sprintf("C4: excluded member %s is not terminal", id)
-		case state != Admitted && member.Serving && (next.Reconfig == nil || !slices.Contains(next.Reconfig.Add, id)):
+		case state != Admitted && member.Serving &&
+			(next.Reconfig == nil || next.AwaitingDispatch || !slices.Contains(next.Reconfig.Add, id)):
 			return fmt.Sprintf("C5: member %s serves before it is admitted", id)
 		case next.Reconfig != nil && slices.Contains(next.Reconfig.Remove, id) && !member.Terminal:
 			return fmt.Sprintf("C1: member %s left the reconfig but is not terminal", id)
@@ -465,8 +479,20 @@ func violation(next *Record, current *view) string {
 	return ""
 }
 
+func (fsm *controller) plan(next *Record, current *view) engine.Plan {
+	candidates := current.candidates
+	if len(candidates) > 0 {
+		target := fsm.eng.Capabilities().RestoreSize
+		if target > 0 && (fsm.config.CapacityRestore != RestoreResetPod ||
+			next.Incident == nil || next.Incident.TargetMembers != target) {
+			candidates = nil
+		}
+	}
+	return fsm.eng.Plan(current.obs, current.admitted, candidates)
+}
+
 func (fsm *controller) serve(ctx context.Context, next *Record, current *view, now time.Time) error {
-	plan := fsm.eng.Plan(current.obs, current.admitted, current.candidates)
+	plan := fsm.plan(next, current)
 	grow := plan.Kind == engine.Change && len(plan.Remove) == 0 && len(plan.Add) > 0
 	if len(current.unknown) > 0 && (plan.Kind == engine.Healthy || grow) {
 		plan, grow = engine.Plan{Kind: engine.Wait, Reason: "cannot read " + joined(current.unknown)}, false
@@ -476,10 +502,13 @@ func (fsm *controller) serve(ctx context.Context, next *Record, current *view, n
 		return fsm.enterRecovering(ctx, next, current, &plan, now)
 	case len(next.Verifying) > 0:
 		return fsm.verify(ctx, next, current, now)
+	case fsm.waitExpired(next, now):
+		fsm.closeIncident(next, Shrunk, now)
+		return nil
 	case grow:
 		return fsm.send(ctx, next, current, &plan, now)
 	}
-	fsm.closeIncident(next, outcome(next.Incident), now)
+	fsm.finishIfRestored(next, now)
 	return fsm.restore(ctx, next, current, now)
 }
 
@@ -501,7 +530,7 @@ func (fsm *controller) enterRecovering(ctx context.Context, next *Record, curren
 }
 
 func (fsm *controller) recover(ctx context.Context, next *Record, current *view, now time.Time) error {
-	plan := fsm.eng.Plan(current.obs, current.admitted, current.candidates)
+	plan := fsm.plan(next, current)
 	if plan.Kind == engine.Healthy && len(current.unknown) > 0 {
 		plan = engine.Plan{Kind: engine.Wait, Reason: "cannot read " + joined(current.unknown)}
 	}
@@ -509,7 +538,7 @@ func (fsm *controller) recover(ctx context.Context, next *Record, current *view,
 	case plan.Kind == engine.Healthy:
 		enter(next, Serving, plan.Reason, now)
 		if len(next.Verifying) == 0 {
-			fsm.closeIncident(next, outcome(next.Incident), now)
+			fsm.finishIfRestored(next, now)
 		}
 		return nil
 	case plan.Kind == engine.Unrecoverable:

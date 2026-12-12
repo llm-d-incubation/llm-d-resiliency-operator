@@ -11,7 +11,7 @@ import (
 	"github.com/llm-d/llm-d-resiliency-operator/internal/engine"
 )
 
-func (*Engine) Plan(observation engine.Observation, admitted, _ []engine.MemberID) engine.Plan {
+func (eng *Engine) Plan(observation engine.Observation, admitted, candidates []engine.MemberID) engine.Plan {
 	members := membersOf(observation)
 	found := ranksOf(observation)
 	var survivors, dead, healthy, waiting []engine.MemberID
@@ -34,6 +34,9 @@ func (*Engine) Plan(observation engine.Observation, admitted, _ []engine.MemberI
 	}
 	switch {
 	case len(healthy) == len(admitted):
+		if plan := eng.growPlan(members, found, healthy, candidates); plan.Kind == engine.Change {
+			return plan
+		}
 		return engine.Plan{Kind: engine.Healthy, Reason: fmt.Sprintf("%d ranks healthy", len(healthy))}
 	case len(survivors) == 0 && len(waiting) == 0:
 		return engine.Plan{Kind: engine.Unrecoverable, Reason: "no rank survives: " + list(dead)}
@@ -56,6 +59,9 @@ func (*Engine) Plan(observation engine.Observation, admitted, _ []engine.MemberI
 
 //nolint:gocritic // The interface passes the reconfig by value.
 func (*Engine) Progress(observation engine.Observation, reconfig engine.Reconfig) engine.Progress {
+	if len(reconfig.Add) > 0 {
+		return scaleUpProgress(observation, reconfig)
+	}
 	members := membersOf(observation)
 	found := ranksOf(observation)
 	done := 0

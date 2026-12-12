@@ -6,6 +6,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 
 	"github.com/llm-d/llm-d-resiliency-operator/internal/workload"
 )
@@ -17,7 +18,8 @@ type Engine interface {
 }
 
 type Capabilities struct {
-	Grow bool
+	Grow        bool
+	RestoreSize int
 }
 
 type Driver interface {
@@ -92,11 +94,15 @@ type Progress struct {
 type ProgressState string
 
 const (
-	NotStarted ProgressState = "NotStarted"
-	Running    ProgressState = "Running"
-	Succeeded  ProgressState = "Succeeded"
-	Failed     ProgressState = "Failed"
+	NotStarted      ProgressState = "NotStarted"
+	Running         ProgressState = "Running"
+	DispatchPending ProgressState = "DispatchPending"
+	Succeeded       ProgressState = "Succeeded"
+	Failed          ProgressState = "Failed"
 )
+
+// ErrDispatchPending leaves a resumable request in flight after an uncertain delivery.
+var ErrDispatchPending = errors.New("dispatch pending")
 
 type FailureScope string
 
