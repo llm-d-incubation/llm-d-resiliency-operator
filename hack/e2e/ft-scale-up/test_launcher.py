@@ -63,6 +63,7 @@ class LauncherTest(unittest.TestCase):
             start.assert_called_once()
 
     def test_restart_one_rank_in_place(self):
+        self.launcher.PER_POD = 2
         self.launcher.RANKS = {number: self.launcher.Rank(number) for number in (1, 2)}
         restart = {"pod_uid": "worker", "generation": 0}
         with (
@@ -73,6 +74,7 @@ class LauncherTest(unittest.TestCase):
             start.return_value.poll.return_value = None
             self.assertEqual(self.send(self.request)[0], 202)
             self.assertEqual(self.send({**restart, "pod_uid": "old"}, path="/ranks/1/restart")[0], 409)
+            self.assertEqual(start.call_args.kwargs["env"]["UCX_CUDA_IPC_CACHE"], "n")
             self.assertEqual(self.send(restart, path="/ranks/1/restart")[0], 200)
             self.assertEqual(self.send(restart, path="/ranks/1/restart")[0], 200)
             kill.assert_called_once()

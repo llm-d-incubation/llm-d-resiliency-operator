@@ -53,6 +53,9 @@ again through scale-up. The restarted rank joins as `dp<rank>.<generation>`. The
 running. To check it, kill one rank's GPU worker and confirm that `.last_incident.restarted` names that rank,
 that `.last_incident.outcome` is `Recovered` and that the other ranks kept their process start times.
 
+The launcher sets `UCX_CUDA_IPC_CACHE=n` when ranks share a Pod. With the cache on, the surviving ranks keep the dead
+rank's GPU memory mapped after scale-down, and the restarted rank fails its free memory check.
+
 ## Check the recovery
 
 1. Confirm baseline inference on both ranks. Record worker and leader Pod UIDs and survivor process start times.

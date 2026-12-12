@@ -53,6 +53,10 @@ def launch(rank, request):
     local = rank.number - FIRST
     if PER_POD > 1:
         env["CUDA_VISIBLE_DEVICES"] = str(local)
+        # The EPLB NIXL agent keeps UCX CUDA IPC mappings of a dead peer after scale-down, which holds about
+        # 15 GiB of its GPU, and the restarted rank cannot start. Without the cache the memory is freed when the
+        # rank exits. Remove this once vLLM closes the agent on scale-down.
+        env.setdefault("UCX_CUDA_IPC_CACHE", "n")
     if not request.get("initial", False):
         env["VLLM_ELASTIC_EP_SCALE_UP_LAUNCH"] = "1"
     command = [
