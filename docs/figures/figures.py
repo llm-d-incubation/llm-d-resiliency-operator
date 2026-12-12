@@ -583,7 +583,7 @@ def capacity():
         s.arrow([(550, 148), (550, 180), (x + 150, 180), (x + 150, 222)], C["blue"])
         s.text(x + 150, 212, label, 12.5, color=C["blue"], bold=True, anchor="middle")
         s.box(x, 222, 300, 64, act, [note], tone=tone, center=True)
-    s.box(40, 380, 160, 64, "Full again", [], tone="green", center=True)
+    s.box(40, 380, 160, 64, "Full again", ["inference verified"], tone="green", center=True)
     s.box(220, 380, 160, 64, "Fewer members", ["Pod kept as it is"], tone="grey", center=True)
     s.box(400, 380, 300, 64, "Full again", ["after a fresh start"], tone="green", center=True)
     s.box(740, 380, 300, 64, "Fewer members", ["until the group restarts"], tone="grey", center=True)
@@ -591,7 +591,7 @@ def capacity():
     s.arrow(
         [(250, 286), (250, 330), (300, 330), (300, 380)],
         C["grey"],
-        ["unsupported,", "or join fails"],
+        ["unsupported or", "wait expired"],
         (308, 346),
         anchor="start",
     )

@@ -218,7 +218,9 @@ cannot exclude a member that still serves.
 
 Every plan is checked against C1 to C3, and every observation against C1, C4 and C5, in `serving` and
 `recovering`. In `starting` no member is admitted yet. C8 limits what the controller itself sends, so it is
-never broken at runtime. A broken check [resets the group](#resetting-the-group).
+never broken at runtime. Drivers that verify Pod inventories also require a
+[matching layout](engines/index.md#reading-members) before an individual Pod deletion.
+A broken check [resets the group](#resetting-the-group).
 
 ## Repairing a fault
 
@@ -242,6 +244,7 @@ that no member got a reconfig never says `NotStarted`: the reconfig then fails, 
 | `Progress` says | Controller does |
 |---|---|
 | `Running` | waits, under the apply deadline |
+| `DispatchPending` | resumes an idempotent delivery under the recorded ID and original deadline |
 | `Succeeded` | marks removed members excluded and added members admitted, then [checks the result](#checking-the-result) |
 | `Failed`, scope `Joiners` | only the joiners failed: marks them rejected; the group is untouched |
 | `Failed`, scope `Group` | the group may be broken: [resets it](#resetting-the-group) |
@@ -251,11 +254,13 @@ that no member got a reconfig never says `NotStarted`: the reconfig then fails, 
 
 | | No reconfig in flight | Reconfig in flight |
 |---|---|---|
-| Deadline | `--ft-diagnosis-timeout`, from the fault | `--ft-apply-timeout`, from when the reconfig was sent |
+| Deadline | `--ft-diagnosis-timeout`, from the fault | `--ft-apply-timeout` for repair, `--ft-growth-timeout` for a tracked capacity addition, from dispatch |
 | Catches | an engine that never reaches a state IRO can act on | a reconfig that never finishes |
 
-Deadlines are paused while the workload reports `Recreating`, and while IRO cannot see the group. Both restart
-when a new leader takes over. A new group drops the reconfig in flight: the workload is already replacing
+An observed visibility gap suspends engine deadlines until discovery and observation resume. A new leader restarts
+diagnosis and the apply deadline for repair
+requests without joiners. A dispatched growth request retains its deadline across a leader change. A new group drops
+the reconfig in flight: the workload is already replacing
 everything.
 
 ### Checking the result
@@ -266,23 +271,33 @@ After a reconfig succeeds, the controller saves its participants and joiners in 
 One failed request is not a fault: a failure is retried for `--ft-verify-timeout`, and only a member that
 still cannot generate after that resets the group (reason `verify_failed`). If the engine reports a fault
 meanwhile, the group goes to `recovering`; the check resumes when it serves again. A new leader finds
-`Verifying` in the journal and continues the check. Verify runs only here: IRO checks what it changed, nothing
-else.
+`Verifying` in the journal and continues the check. When an incident tracks a capacity target, IRO checks all
+admitted members. A fault that clears before an
+engine action also needs a successful inference check to close that incident.
 
 ## Getting back to full
 
-Capacity never comes from new Pods. It comes back by resetting the failed Pod, or the whole group. This runs
-only while the group is `serving`; a fault comes first.
+After a shrink, the group can serve at reduced capacity while replacements are scheduled. An engine that
+advertises its restoration target can recover both service and capacity in one incident.
 
 ![Restoring capacity with reset-pod, reset-all or release](../figures/capacity.svg)
 
-1. Once the last reconfig passed `Verify`, on a poll whose plan is `Healthy`, the controller looks for Pods that
-   hold only excluded members. It marks them all `Removing`, saves once, and names them all in one call (C8).
-2. After a `Reset`, the new Pods start on their own. Their members become candidates as each Pod becomes
-   `Ready`, and the policy admits them in ordinary reconfigs.
-3. There is one try, no budget. If the Pod cannot be reset, or its new members cannot join, the group keeps
-   serving with fewer members. The members are marked rejected, so the Pod is not tried again.
-4. Full capacity comes back with the next group: any reset, or a recreation by the workload.
+1. With `reset-pod`, IRO records the engine's target at incident open when it matches the admitted membership.
+   A successful inference check on all survivors records `serving_restored`.
+2. IRO marks each Pod holding only excluded members for replacement, saves the journal and calls the workload
+   with the old UID. Waiting for the replacement uses no diagnosis or apply deadline. Another fault on an
+   admitted member takes priority. By default IRO waits indefinitely, including for a replacement that never becomes
+   joinable.
+   Operators can repair the deployment or set `--ft-capacity-wait-timeout` to close the incident as `Shrunk`
+   while the reduced group serves.
+3. When the policy proposes growth, IRO saves the request and its candidate identities. It checks the plan
+   against a fresh observation before dispatch. A change at this point drops the unsent request.
+4. After dispatch, a successor continues observing the recorded request. A driver that supports idempotent
+   continuation can finish delivery under the same ID and growth deadline. An explicit group failure or an
+   unresolved apply deadline triggers a group reset.
+5. When every admitted member at the target passes inference, IRO records `capacity_restored` and closes the
+   incident. An unsupported Pod replacement or an excluded member sharing a Pod with a survivor can leave the
+   group serving with outcome `Shrunk`.
 
 | `--ft-capacity-restore` | The failed Pod | When it cannot come back |
 |---|---|---|
@@ -290,8 +305,9 @@ only while the group is `serving`; a fault comes first.
 | `reset-all` | the whole group is reset (reason `capacity`), even when the Pod still holds admitted members | never below full |
 | `release` | given back to the workload | the group serves with fewer members |
 
-A call that names several Pods and returns `ErrUnsupported` is repeated for each Pod alone, so one Pod the
-workload can never replace does not keep the others below full. Other workload errors are retried next poll.
+When growth requires the complete target membership, an unsupported batch closes the incident as `Shrunk`
+and keeps the Pods. Without a configured target IRO retries an unsupported batch per Pod. Engines that cannot
+grow keep their excluded Pods under `reset-pod`. Other workload errors are retried on the next poll.
 
 See the [multiple-member failure example](../failures/several-members-die.md).
 
@@ -344,7 +360,7 @@ unrecoverable".
 | Guarantee | How |
 |---|---|
 | One writer per group | runs only on the elected leader. Journal saves are compare-and-swap on the version this controller loaded or saved; after a conflict it loads again. |
-| At most one run per reconfig | saved before `Apply`, acceptances saved after. Sent again, same ID, only when the send was never confirmed and `Progress` says `NotStarted`. A member that already got it does not start it again. |
+| At most one execution per member and request ID | saved before `Apply`, acceptances saved after. A proven unsent request can be retried. A resumable request can finish pending deliveries under the saved ID. A member that already got it does not start it again. |
 | Repeatable workload calls | `Reset`, `ResetAll` and `Release` are saved first and repeated until `Discover` shows the result |
 | One reconfig at a time | a new plan is asked for only when no reconfig is in flight |
 | Faults come first | capacity is restored only while `serving` |
@@ -367,7 +383,9 @@ unrecoverable".
 | `--ft-apply-timeout` | 90s | longest time a reconfig may stay in flight |
 | `--ft-verify-timeout` | 2m | how long a failed check after a reconfig is retried. 0 resets on the first failure. |
 | `--ft-unseen-timeout` | 10m | how long no admitted member may be readable before the group is reset. 0 waits forever. |
-| `--ft-capacity-restore` (target) | `reset-pod` | see [getting back to full](#getting-back-to-full) |
+| `--ft-capacity-wait-timeout` | 0 | optional limit from verified service to dispatch readiness. Expiry closes the incident as `Shrunk`. |
+| `--ft-growth-timeout` | 10m | maximum time for an issued capacity addition, including model loading |
+| `--ft-capacity-restore` | `reset-pod` | see [getting back to full](#getting-back-to-full) |
 | no flag | 2m | `FlapWindow`, for C6 |
 
 Each engine and workload implementation registers its own flags.
@@ -398,6 +416,8 @@ type Config struct {
     VerifyTimeout    time.Duration   // 2m
     UnseenTimeout    time.Duration   // 10m
     FlapWindow       time.Duration   // 2m: check C6
+    GrowthTimeout time.Duration // 10m for tracked growth
+    CapacityWaitTimeout time.Duration
     CapacityRestore  CapacityRestore // reset-pod (default) | reset-all | release
 }
 
@@ -417,6 +437,7 @@ type PodRecord struct {
 
 // Record is the controller's whole state. It is what the journal stores.
 type Record struct {
+    VerifiedLayouts map[string]string // verified engine inventory keys, by Pod UID
     Phase  Phase
     Since  time.Time // when the phase started. The diagnosis deadline counts from here.
     Reason string
@@ -425,6 +446,7 @@ type Record struct {
     Members map[MemberID]MemberState
 
     Reconfig      *Reconfig  // in flight, nil when none
+    AwaitingDispatch bool // saved growth intent awaiting a fresh observation
     ReconfigSince time.Time  // the apply deadline counts from here
     Acceptances   []Acceptance
     Verifying     []MemberID // members of a reconfig that succeeded, not yet checked with Verify
@@ -435,7 +457,8 @@ type Record struct {
     UnseenByDiscover     bool      // Discover failed since UnseenSince: the clock restarts once Discover works again
     RecreateStopped      bool      // from the last Discover, so people can see the workload gave up
 
-    Incident *Incident // the open incident, nil when none. Closed ones go to telemetry.
+    Incident *Incident // the open incident
+    LastIncident *Incident // the most recently closed incident
 }
 ```
 

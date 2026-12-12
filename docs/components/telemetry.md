@@ -33,7 +33,8 @@ The controller calls the recorder after each thing happens, once. The recorder d
 
 ## Incidents
 
-An incident is one fault, from the moment IRO sees it until the group serves again or is reset. It opens when the
+An incident is one fault, from the moment IRO sees it through verified service recovery and any configured capacity
+restoration. It opens when the
 engine reports a fault, when some admitted members cannot be read, or when the workload starts or stops
 recreating a serving group.
 
@@ -43,11 +44,13 @@ recreating a serving group.
 | `Cause` | the reason the controller gave when it opened the incident |
 | `Affected`, `Pods`, `Nodes` | the terminal members when it opened (if none, those not serving), plus every member a reconfig removes, and where they ran |
 | `Reconfigs` | every reconfig sent for it, with its result |
-| `Outcome` | `Recovered` (same members), `Shrunk` (fewer members), `Reset` (IRO recreated the group), or `Recreated` (the workload did, on its own) |
-| `Durations` | diagnose (opened → first reconfig or reset), apply (reconfigs running), verify (checking the result), total |
+| `ServingRestored` | first successful inference verification during the incident |
+| `TargetMembers`, `CapacityRestored` | configured restoration size and the time the target membership passed inference |
+| `Outcome` | `Recovered` (service recovered, including verified replacement members), `Shrunk` (fewer members), `Reset` (IRO recreated the group), or `Recreated` (the workload did, on its own) |
+| `Durations` | diagnose (opened → first reconfig or reset), apply (reconfigs running), verify (time spent verifying each membership, including verification retries), total |
 
 The controller keeps the open incident in its [`Record`](controller.md#objects), so a new leader continues the
-same incident and its timings. Closed incidents leave the record and go to telemetry.
+same incident and its timings. The journal retains the most recently closed incident in `last_incident`.
 
 ## What a recovery looks like
 
@@ -176,6 +179,9 @@ reason.
 ```go
 type Incident struct {
     ID        string
+    TargetMembers int
+    ServingRestored time.Time
+    CapacityRestored time.Time
     Opened    time.Time
     Closed    time.Time // zero while open
     Cause     string
